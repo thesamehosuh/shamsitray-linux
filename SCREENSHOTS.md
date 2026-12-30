@@ -41,7 +41,7 @@
 
 <p><img src="assets/images/screenshots/date-distance.png" width="440" /></p>
 
-## Event manager / مدیریت رویدادها
+## Event manager / مدیریت رویداد ها
 
 <p>
 <img src="assets/images/screenshots/event-manager.png" width="480" />
@@ -56,7 +56,7 @@
 
 <p><img src="assets/images/screenshots/theme-gallery.png" width="900" /></p>
 
-## Updates / بروزرسانی
+## Updates / به روزرسانی
 
 <p>
 <img src="assets/images/screenshots/update-offer.png" width="500" />
