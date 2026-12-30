@@ -28,22 +28,25 @@ class FakePlayer(ns.LinuxSoundPlayer):
         return self.succeed
 
 
-def test_plan_prefers_canberra_when_available():
-    probe = FakeProbe(binaries={"canberra-gtk-play": "/usr/bin/canberra-gtk-play"})
-    kind, argv = ns.reminder_plan(probe)
-    assert kind == "canberra"
-    assert argv == ["/usr/bin/canberra-gtk-play", "-i", ns.DEFAULT_EVENT_ID, "-d", "ShamsiTray"]
-
-
-def test_plan_falls_back_to_pw_play_and_freedesktop_file():
+def test_plan_prefers_pw_play_with_sound_file_over_canberra():
     sound_path = ns.CANDIDATE_SOUND_FILES[0]
     probe = FakeProbe(
-        binaries={"pw-play": "/usr/bin/pw-play"},
+        binaries={
+            "canberra-gtk-play": "/usr/bin/canberra-gtk-play",
+            "pw-play": "/usr/bin/pw-play",
+        },
         files={sound_path},
     )
     kind, argv = ns.reminder_plan(probe)
     assert kind == "file"
     assert argv == ["/usr/bin/pw-play", sound_path]
+
+
+def test_plan_falls_back_to_canberra_when_no_sound_file_found():
+    probe = FakeProbe(binaries={"canberra-gtk-play": "/usr/bin/canberra-gtk-play"})
+    kind, argv = ns.reminder_plan(probe)
+    assert kind == "canberra"
+    assert argv == ["/usr/bin/canberra-gtk-play", "-i", ns.DEFAULT_EVENT_ID, "-d", "ShamsiTray"]
 
 
 def test_plan_honors_env_mute_and_custom_file():

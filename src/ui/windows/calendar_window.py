@@ -832,7 +832,7 @@ class PersianCalendarWidget(BaseFramelessWindow):
         self.today_btn.setFixedSize(max(60, metrics.horizontalAdvance(self.today_btn.text()) + 2),
                                     max(30, metrics.height()))
         self.menu_btn.setFont(today_button_font)
-        self.menu_btn.setStyleSheet(nav_button_stylesheet(APP_CONFIG.get_current_palette(), palette['HOVER_BG']))
+        self.menu_btn.setStyleSheet(nav_button_stylesheet(APP_CONFIG.get_current_palette(), "transparent"))
         menu_metrics = self.menu_btn.fontMetrics()
         self.menu_btn.setFixedSize(max(44, menu_metrics.horizontalAdvance(self.menu_btn.text()) + 14),
                                    max(30, menu_metrics.height()))

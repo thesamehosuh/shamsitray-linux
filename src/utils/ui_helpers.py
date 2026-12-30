@@ -6,6 +6,9 @@ This module contains utility functions related to creating or manipulating
 UI elements, such as dynamically drawing pixmaps or building shared stylesheets.
 """
 from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer
@@ -13,7 +16,8 @@ from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics,
                            QGuiApplication, QPainter, QPainterPath, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea,
                                QApplication, QComboBox,
-                               QPushButton, QScrollArea, QStyle, QStyleOptionComboBox,
+                               QPushButton, QScrollArea, QStyle,
+                               QStyledItemDelegate, QStyleOptionComboBox,
                                QStylePainter, QWidget)
 
 from config import APP_CONFIG
@@ -63,6 +67,121 @@ def clamp_popup_to_work_area(popup, global_pos: QPoint, *, margin: int = MENU_ED
     return QPoint(int(x), int(y))
 
 
+def _kde_plasma_panel_insets(
+    screen_index: int = 0,
+    config_dir: Optional[Path] = None,
+) -> tuple[int, int, int, int]:
+    """Read KDE Plasma panel (left, top, right, bottom) pixel insets from user
+    Plasma config files.
+
+    On KDE Plasma Wayland, KWin leaves XWayland's _NET_WORKAREA equal to the
+    full screen geometry for floating/dodge panels, so QScreen.availableGeometry()
+    does not exclude the panel. Reading Plasma's containment location (3=top,
+    4=bottom, 5=left, 6=right) and panel thickness lets popups stay clear of
+    vertical or horizontal panels on every edge.
+    """
+    base = config_dir if config_dir is not None else Path(
+        os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
+    )
+    applets_file = base / "plasma-org.kde.plasma.desktop-appletsrc"
+    shell_file = base / "plasmashellrc"
+    if not applets_file.is_file():
+        return (0, 0, 0, 0)
+
+    panels: dict[str, dict[str, int]] = {}
+    current_id: Optional[str] = None
+    try:
+        for raw in applets_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if line.startswith("["):
+                m = re.fullmatch(r"\[Containments\]\[(\d+)\]", line)
+                current_id = m.group(1) if m else None
+                if current_id is not None:
+                    panels.setdefault(current_id, {})
+                continue
+            if current_id is not None and "=" in line:
+                key, val = line.split("=", 1)
+                if key in ("location", "lastScreen"):
+                    try:
+                        panels[current_id][key] = int(val.strip())
+                    except ValueError:
+                        pass
+    except OSError:
+        return (0, 0, 0, 0)
+
+    thickness_map: dict[str, int] = {}
+    floating_map: dict[str, int] = {}
+    if shell_file.is_file():
+        panel_id: Optional[str] = None
+        try:
+            for raw in shell_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw.strip()
+                if line.startswith("["):
+                    m = re.match(r"\[PlasmaViews\]\[Panel (\d+)\]", line)
+                    panel_id = m.group(1) if m else None
+                    continue
+                if panel_id is not None and "=" in line:
+                    key, val = line.split("=", 1)
+                    if key == "thickness":
+                        try:
+                            thickness_map[panel_id] = max(
+                                thickness_map.get(panel_id, 0), int(val.strip())
+                            )
+                        except ValueError:
+                            pass
+                    elif key == "floating":
+                        try:
+                            floating_map[panel_id] = int(val.strip())
+                        except ValueError:
+                            pass
+        except OSError:
+            pass
+
+    left = top = right = bottom = 0
+    for cid, meta in panels.items():
+        loc = meta.get("location", 0)
+        if loc not in (3, 4, 5, 6):
+            continue
+        if meta.get("lastScreen", 0) != screen_index:
+            continue
+        thickness = thickness_map.get(cid, 44)
+        if floating_map.get(cid, 0) == 1:
+            thickness += 8
+        if loc == 3:
+            top = max(top, thickness)
+        elif loc == 4:
+            bottom = max(bottom, thickness)
+        elif loc == 5:
+            left = max(left, thickness)
+        elif loc == 6:
+            right = max(right, thickness)
+    return (left, top, right, bottom)
+
+
+def effective_work_area(screen) -> QRect:
+    """Return screen.availableGeometry(), accounting for KDE Plasma Wayland
+    panels that KWin omits from XWayland's _NET_WORKAREA."""
+    avail = screen.availableGeometry()
+    if not hasattr(screen, "geometry"):
+        return avail
+    full = screen.geometry()
+    if avail != full:
+        return avail
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    if "kde" not in desktop and "plasma" not in desktop:
+        return avail
+    try:
+        screens = QApplication.screens()
+        screen_index = screens.index(screen) if screen in screens else 0
+    except Exception:
+        screen_index = 0
+    left, top, right, bottom = _kde_plasma_panel_insets(screen_index=screen_index)
+    if not (left or top or right or bottom):
+        return avail
+    adjusted = avail.adjusted(left, top, -right, -bottom)
+    return adjusted if adjusted.width() > 200 and adjusted.height() > 200 else avail
+
+
 def nudge_popup_inside_work_area(popup, *, margin: int = MENU_EDGE_MARGIN) -> None:
     """Pull an already-positioned popup back from the work-area edges.
 
@@ -76,7 +195,7 @@ def nudge_popup_inside_work_area(popup, *, margin: int = MENU_EDGE_MARGIN) -> No
     screen = QApplication.screenAt(popup.frameGeometry().center()) or QApplication.primaryScreen()
     if screen is None:
         return
-    geo = screen.availableGeometry()
+    geo = effective_work_area(screen)
     frame = popup.frameGeometry()
 
     # A margin wider than the free space on its axis makes the two edge rules
@@ -819,13 +938,55 @@ def fit_popup_to_work_area(combo: QComboBox) -> None:
     view.window().setGeometry(placed)
 
 
+def _style_combo_popup_container(combo: QComboBox) -> None:
+    """Make QComboBox's internal popup container translucent on Linux so no
+    opaque rectangular corners show behind the rounded QAbstractItemView.
+
+    Idempotent: never calls setWindowFlags() again once applied, because
+    re-setting flags inside showPopup() recreates the native X11 window mid-click
+    and causes the first click on a combo box to focus without opening."""
+    view = combo.view()
+    if view is None:
+        return
+    if view.viewport() is not None and not view.viewport().property("_shamsitray_vp_styled"):
+        view.viewport().setAutoFillBackground(False)
+        view.viewport().setStyleSheet("background: transparent;")
+        view.viewport().setProperty("_shamsitray_vp_styled", True)
+    container = view.parentWidget()
+    if container is None or container is combo or container is combo.window():
+        return
+    if container.property("_shamsitray_popup_styled"):
+        return
+    desired_flags = (
+        container.windowFlags()
+        | Qt.WindowType.FramelessWindowHint
+        | Qt.WindowType.NoDropShadowWindowHint
+    )
+    if container.windowFlags() != desired_flags:
+        container.setWindowFlags(desired_flags)
+    if not container.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
+        container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+    container.setAutoFillBackground(False)
+    container.setObjectName("ComboPopupContainer")
+    container.setStyleSheet("#ComboPopupContainer { background: transparent; border: none; }")
+    container.setProperty("_shamsitray_popup_styled", True)
+
+
 class _PopupFitMixin:
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Fusion's SH_ComboBox_Popup=True installs QComboMenuDelegate during
+        # QComboBox.__init__ before QSS (combobox-popup: 0) is applied; that
+        # menu delegate ignores TextAlignmentRole (left-aligning items) and
+        # ignores QSS border-radius on selected items. Replacing it with
+        # QStyledItemDelegate makes every combo honor centered alignment and
+        # rounded accent selection pills across all Linux styles/DEs.
+        self.setItemDelegate(QStyledItemDelegate(self))
         self._popup_scroll_timer = QTimer(self)
         self._popup_scroll_timer.setSingleShot(True)
         self._popup_scroll_timer.timeout.connect(self._show_current_popup_item)
         self.view().installEventFilter(self)
+        _style_combo_popup_container(self)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Show and watched is self.view():
@@ -863,6 +1024,7 @@ class _PopupFitMixin:
             view.scrollTo(view.currentIndex(), QAbstractItemView.ScrollHint.EnsureVisible)
 
     def showPopup(self):
+        _style_combo_popup_container(self)
         super().showPopup()
         fit_popup_to_work_area(self)
 
@@ -1703,11 +1865,11 @@ def combo_stylesheet(
     text_align_rule = " text-align: center;" if center_text else ""
     accent_text = palette_on_accent_text(palette)
     return (
-        f"QComboBox {{ background-color: {palette['INPUT_BG_COLOR']}; color: {palette['TEXT_COLOR']}; border: 1px solid {palette['CALENDAR_BORDER_COLOR']}; border-radius: 8px; padding: {padding}; font-family: '{APP_CONFIG.FONT_FAMILY}'; font-size: 14px;{text_align_rule} selection-background-color: {palette['ACCENT_COLOR']}; selection-color: {accent_text};}}"
+        f"QComboBox {{ combobox-popup: 0; background-color: {palette['INPUT_BG_COLOR']}; color: {palette['TEXT_COLOR']}; border: 1px solid {palette['CALENDAR_BORDER_COLOR']}; border-radius: 8px; padding: {padding}; font-family: '{APP_CONFIG.FONT_FAMILY}'; font-size: 14px;{text_align_rule} selection-background-color: {palette['ACCENT_COLOR']}; selection-color: {accent_text};}}"
         f"QComboBox:hover, QComboBox:focus, QComboBox::on {{ border: 1px solid {palette['ACCENT_COLOR']}; }}"
         f"QComboBox:disabled {{ background-color: {palette['SCROLLBAR_GROOVE_COLOR']}; color: {palette['GREY_COLOR']}; border: 1px solid {palette['CALENDAR_BORDER_COLOR']}; }}"
         f"QComboBox::drop-down {{ {dropdown_border_rule} }}"
-        f"QComboBox QAbstractItemView {{ background-color: {dropdown_color}; color: {palette['TEXT_COLOR']}; selection-background-color: {palette['ACCENT_COLOR']}; border: 1px solid {palette[dropdown_border_key]}; border-radius: 8px; outline: none;}}"
+        f"QComboBox QAbstractItemView {{ background-color: {dropdown_color}; color: {palette['TEXT_COLOR']}; selection-background-color: {palette['ACCENT_COLOR']}; border: 1px solid {palette[dropdown_border_key]}; border-radius: 8px; padding: 4px; outline: none;}}"
         f"QComboBox QAbstractItemView::item {{ background-color: transparent; padding: 5px 10px; min-height: 25px; border: none; }}"
         f"QComboBox QAbstractItemView::item:hover {{ background-color: {palette['HOVER_BG']}; border-radius: 4px; }}"
         # The popup's selected row sits ON the accent, so its label polarity is

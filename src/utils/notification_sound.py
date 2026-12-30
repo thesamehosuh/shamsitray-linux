@@ -33,12 +33,18 @@ DEFAULT_EVENT_ID = "message-new-instant"
 
 CANDIDATE_SOUND_FILES = (
     "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga",
+    "/usr/share/sounds/ocean/stereo/message-new-instant.oga",
     "/usr/share/sounds/freedesktop/stereo/complete.oga",
     "/usr/share/sounds/freedesktop/stereo/bell.oga",
-    "/usr/share/sounds/ocean/stereo/message-new-instant.oga",
     "/usr/share/sounds/oxygen/stereo/message-new-instant.ogg",
     "/usr/share/sounds/gnome/default/alerts/drip.ogg",
     "/usr/share/sounds/ubuntu/stereo/message-new-instant.ogg",
+)
+
+KDE_PREFERRED_SOUND_FILES = (
+    "/usr/share/sounds/ocean/stereo/message-new-instant.oga",
+    "/usr/share/sounds/oxygen/stereo/message-new-instant.ogg",
+    *CANDIDATE_SOUND_FILES,
 )
 
 _WARNED_UNPLAYED = False
@@ -104,15 +110,21 @@ def reminder_plan(
                 return ("file", cmd)
         return ("silent", None)
 
-    canberra = probe.which("canberra-gtk-play")
-    if canberra:
-        return ("canberra", [canberra, "-i", DEFAULT_EVENT_ID, "-d", "ShamsiTray"])
-
-    for candidate in CANDIDATE_SOUND_FILES:
+    # Direct PipeWire/PulseAudio playback on a real sound file is preferred
+    # over canberra-gtk-play: on KDE Plasma and PipeWire desktops,
+    # canberra-gtk-play frequently exits 0 silently when GTK event-sounds are
+    # disabled or the PulseAudio event role is muted.
+    desktop_lc = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    candidates = KDE_PREFERRED_SOUND_FILES if "kde" in desktop_lc else CANDIDATE_SOUND_FILES
+    for candidate in candidates:
         if check_exists(candidate):
             cmd = _file_player_command(candidate, probe)
             if cmd is not None:
                 return ("file", cmd)
+
+    canberra = probe.which("canberra-gtk-play")
+    if canberra:
+        return ("canberra", [canberra, "-i", DEFAULT_EVENT_ID, "-d", "ShamsiTray"])
 
     return ("silent", None)
 

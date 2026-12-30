@@ -218,6 +218,15 @@ class _ThemeAwareMenu(QMenu):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        # Linux X11/XWayland paints an opaque rectangular window behind
+        # QMenu's border-radius unless the popup surface is translucent and
+        # frameless without a native rectangular shadow frame.
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         _OPEN_MENUS.add(self)
 
     def theme_stylesheet(self) -> str:
