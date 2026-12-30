@@ -1,6 +1,6 @@
 # Maintainer: Hosuh <https://github.com/thesamehosuh>
 pkgname=shamsitray-linux
-pkgver=1.5.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="A lightweight Persian (Jalali/Shamsi) system tray calendar for Linux (Wayland & X11)"
 arch=('any')

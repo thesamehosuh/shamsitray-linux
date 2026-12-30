@@ -117,7 +117,8 @@ jobs:
               git commit -m "chore(release): ${{ steps.prep.outputs.tag }}"
             fi
             git tag -f "${{ steps.prep.outputs.tag }}"
-            git push origin HEAD:main --tags
+            git push origin HEAD:main
+            git push --force origin "refs/tags/${{ steps.prep.outputs.tag }}"
           else
             git fetch origin main
             git checkout -B main origin/main

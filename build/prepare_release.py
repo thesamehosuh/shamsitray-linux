@@ -15,6 +15,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+# Last upstream Windows commit before the Linux-only fork began (ShamsiTray v1.4.1).
+LINUX_FORK_BASE = "086e072"
 
 CONVENTIONAL_RE = re.compile(
     r"^(?P<type>feat|fix|perf|refactor|docs|test|style|build|ci|chore|revert)"
@@ -48,8 +50,23 @@ def latest_tag(exclude_tag: str = "") -> str:
     return ""
 
 
+def _has_commit(rev: str) -> bool:
+    res = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return res.returncode == 0
+
+
 def commits_since(tag: str) -> list[tuple[str, str]]:
-    rev_range = f"{tag}..HEAD" if tag else "HEAD"
+    if tag:
+        rev_range = f"{tag}..HEAD"
+    elif _has_commit(LINUX_FORK_BASE):
+        rev_range = f"{LINUX_FORK_BASE}..HEAD"
+    else:
+        rev_range = "HEAD"
     res = subprocess.run(
         ["git", "-C", str(ROOT), "log", rev_range, "--format=%s%x1f%b%x1e"],
         capture_output=True,
@@ -124,6 +141,11 @@ def format_release_notes(version: str, commits: list[tuple[str, str]]) -> str:
             other.append(f"- {subject}")
 
     sections: list[str] = []
+    if version == "1.0.0":
+        sections.append(
+            "Initial Linux release, based on "
+            "[ShamsiTray v1.4.1](https://github.com/ShamsiTray/ShamsiTray/releases/tag/v1.4.1) for Windows."
+        )
     if breaking:
         sections.append("### Breaking Changes\n\n" + "\n".join(breaking))
     if features:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shamsitray-linux"
-version = "1.5.0"
+version = "1.0.0"
 description = "A lightweight Persian (Jalali/Shamsi) system tray calendar for Linux (Wayland & X11)"
 readme = "README.md"
 license = { file = "LICENSE" }
