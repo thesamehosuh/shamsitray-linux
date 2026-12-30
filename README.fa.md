@@ -49,13 +49,27 @@
 
 ## 📦 نصب در لینوکس
 
-### نصب سریع (همه توزیع‌ها)
+### نصب تک‌خطی (همه توزیع‌ها)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thesamehosuh/shamsitray-linux/main/packaging/bootstrap.sh | bash
+```
+
+یا فایل نصب‌کننده تک‌فایلی `ShamsiTrayLinux-<version>-installer.sh` را از صفحه [Releases](https://github.com/thesamehosuh/shamsitray-linux/releases) دانلود و اجرا کنید:
+
+```bash
+bash ShamsiTrayLinux-*-installer.sh
+```
+
+### نصب از سورس
 
 ```bash
 git clone https://github.com/thesamehosuh/shamsitray-linux.git
 cd shamsitray-linux
 ./packaging/install.sh
 ```
+
+بروزرسانی درون‌برنامه‌ای (**بررسی بروزرسانی**) به‌صورت خودکار بسته جدید را دانلود و SHA-256 آن را بررسی کرده و برنامه را بروزرسانی می‌کند.
 
 برای حذف برنامه (داده‌های شما نگه داشته می‌شوند؛ برای حذف کامل `--purge` اضافه کنید):
 
@@ -67,7 +81,8 @@ cd shamsitray-linux
 
 <div dir="rtl">
 
-* **گنوم (GNOME):** با نصب افزونه AppIndicator آیکون در نوار بالا ظاهر می‌شود. بدون آن، برنامه خودکار در حالت پنجره مستقل (`shamsitray --window`) با دکمه «منو» اجرا می‌شود.
+* **گنوم (GNOME 45–51):** اسکریپت `install.sh` به‌طور خودکار افزونه اختصاصی گنوم (`shamsitray@thesamehosuh`) را نصب و فعال می‌کند تا کلیک چپ تقویم و کلیک راست منوی وسط‌چین وزیرمتن را باز کند (در Wayland یک بار خروج و ورود مجدد لازم است). برای قرار دادن آیکون در وسط نوار بالا کنار ساعت، `panel-position` را روی `'center'` بگذارید.
+* **KDE Plasma / XFCE / Cinnamon / Waybar:** به‌صورت بومی در ناحیه اعلان اجرا می‌شود (کلیک چپ تقویم کنار پنل بالا/پایین/چپ/راست و کلیک راست منوی اختصاصی وزیرمتن).
 * **پنل‌های سفارشی (Waybar / Polybar):** با متغیر محیطی `SHAMSITRAY_PANEL_THEME=light` یا `dark` می‌توانید رنگ آیکون عدد روز را با رنگ نوار خود هماهنگ کنید.
 * **تغییر یا قطع صدای یادآوری:** با `SHAMSITRAY_REMINDER_SOUND=/path/to/sound.wav` یا `none` قابل تنظیم است.
 * **Arch Linux:** فایل `packaging/arch/PKGBUILD` در مخزن موجود است.

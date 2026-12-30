@@ -49,15 +49,29 @@ A lightweight Persian (Jalali/Shamsi) calendar app for Linux (Wayland & X11) tha
 
 ## 📦 Installation
 
-### Quick Install (Any Linux Distro)
+### One-Line Install (Any Linux Distro)
 
-Requires Python 3.12+ and Qt 6 / PySide6 (automatically installed in an isolated venv if not already provided by your distro).
+```bash
+curl -fsSL https://raw.githubusercontent.com/thesamehosuh/shamsitray-linux/main/packaging/bootstrap.sh | bash
+```
+
+Or download the single-file installer `ShamsiTrayLinux-<version>-installer.sh` from the [Releases](https://github.com/thesamehosuh/shamsitray-linux/releases) page and run:
+
+```bash
+bash ShamsiTrayLinux-*-installer.sh
+```
+
+### Install from Source
+
+Requires Python 3.12+ (Qt 6 / PySide6 and `jdatetime` are reused from your distro when available, or installed automatically in an isolated venv).
 
 ```bash
 git clone https://github.com/thesamehosuh/shamsitray-linux.git
 cd shamsitray-linux
 ./packaging/install.sh
 ```
+
+In-app updates (**بررسی بروزرسانی**) automatically download the verified release tarball, check its SHA-256 digest, and update your installation in place.
 
 To uninstall (keeps your events & settings unless `--purge` is passed):
 
@@ -95,10 +109,14 @@ python3 -m venv --system-site-packages .venv
 
 ## 🖥️ Desktop Environment Notes
 
-- **KDE Plasma, XFCE, Cinnamon, MATE, LXQt, Hyprland/Sway (Waybar):** System tray works out of the box. Popup automatically opens below top panels and above bottom panels.
-- **GNOME:**
-  - With the [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension enabled, ShamsiTray runs directly in the top bar.
-  - Without AppIndicator, ShamsiTray automatically launches in **Standalone Window Mode** (`shamsitray --window`) with a built-in **منو** (Menu) button so every feature stays reachable.
+- **KDE Plasma, XFCE, Cinnamon, MATE, LXQt, Hyprland/Sway (Waybar):** Uses a native `StatusNotifierItem` D-Bus host so single left-click toggles the calendar cleanly beside any panel edge (top, bottom, left, or right) and right-click opens ShamsiTray's centered Vazirmatn menu.
+- **GNOME (45–51):**
+  - `./packaging/install.sh` automatically installs and enables our native GNOME Shell top-bar extension (`shamsitray@thesamehosuh`) — no AppIndicator required, true single left-click calendar + right-click centered Vazirmatn menu. (On GNOME Wayland, log out and back in once after first install so GNOME Shell loads the new extension.)
+  - Want the icon in the middle beside the clock? Run:
+    ```bash
+    gsettings --schemadir ~/.local/share/gnome-shell/extensions/shamsitray@thesamehosuh/schemas set org.gnome.shell.extensions.shamsitray panel-position 'center'
+    ```
+  - Without any tray host, ShamsiTray automatically opens in **Standalone Window Mode** (`shamsitray --window`) with a built-in **منو** button.
 - **Custom Bars / Tiling WMs (Waybar, Polybar, tint2):**
   - Force tray glyph contrast for light or dark bars with `SHAMSITRAY_PANEL_THEME=light` or `SHAMSITRAY_PANEL_THEME=dark`.
   - Override or mute reminder chimes with `SHAMSITRAY_REMINDER_SOUND=/path/to/sound.wav` (or `SHAMSITRAY_REMINDER_SOUND=none`).

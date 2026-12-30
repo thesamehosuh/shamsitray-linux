@@ -7,11 +7,13 @@ arch=('any')
 url="https://github.com/thesamehosuh/shamsitray-linux"
 license=('MIT')
 depends=('python>=3.12' 'pyside6' 'python-jdatetime')
+makedepends=('glib2')
 optdepends=(
-    'libcanberra: desktop sound theme notifications for reminders'
-    'pipewire: reminder sound playback via pw-play'
+    'python-gobject: native StatusNotifierItem tray menu on KDE Plasma, XFCE, Waybar, Cinnamon'
+    'pipewire: reminder chime playback via pw-play'
+    'libcanberra: fallback desktop sound theme notifications'
     'libnotify: desktop notifications for updater notices'
-    'gnome-shell-extension-appindicator: system tray icon support on GNOME'
+    'gnome-shell: native GNOME top-bar indicator extension (shamsitray@thesamehosuh)'
 )
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
@@ -31,6 +33,16 @@ EOF
         "${pkgdir}/usr/share/applications/shamsitray.desktop"
     install -Dm644 assets/images/icons/logo.png \
         "${pkgdir}/usr/share/icons/hicolor/256x256/apps/shamsitray.png"
+
+    # Install native GNOME Shell indicator extension (enabled via gnome-extensions enable shamsitray@thesamehosuh)
+    local ext_dir="${pkgdir}/usr/share/gnome-shell/extensions/shamsitray@thesamehosuh"
+    install -d "${ext_dir}/schemas"
+    install -Dm644 packaging/gnome-extension/shamsitray@thesamehosuh/metadata.json "${ext_dir}/metadata.json"
+    install -Dm644 packaging/gnome-extension/shamsitray@thesamehosuh/extension.js "${ext_dir}/extension.js"
+    install -Dm644 packaging/gnome-extension/shamsitray@thesamehosuh/schemas/org.gnome.shell.extensions.shamsitray.gschema.xml \
+        "${ext_dir}/schemas/org.gnome.shell.extensions.shamsitray.gschema.xml"
+    glib-compile-schemas "${ext_dir}/schemas"
+
     install -Dm644 LICENSE \
         "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }
