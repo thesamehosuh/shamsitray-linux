@@ -110,8 +110,8 @@ def test_is_prerelease_payload_prefers_the_github_flag():
 
 def test_is_safe_download_url_pins_github_https():
     assert is_safe_download_url(
-        'https://github.com/ShamsiTray/ShamsiTray/releases/download/v1.5.0/ShamsiTraySetup-1.5.0.exe')
-    assert is_safe_download_url('https://objects.githubusercontent.com/x/ShamsiTraySetup.exe')
+        'https://github.com/ShamsiTray/ShamsiTray/releases/download/v1.5.0/ShamsiTrayLinux-1.5.0.tar.gz')
+    assert is_safe_download_url('https://objects.githubusercontent.com/x/ShamsiTrayLinux.tar.gz')
     assert not is_safe_download_url('http://github.com/ShamsiTray/ShamsiTray/releases/download/x.exe')
     assert not is_safe_download_url('https://example.invalid/installer.exe')
     assert not is_safe_download_url('https://evil-github.com/installer.exe')  # suffix is dot-anchored
@@ -254,7 +254,7 @@ def test_release_notes_excerpt_skips_the_digest_section_only():
     offer never prints hashes into its card - and the prose below them is
     still the release's own words, so it survives."""
     body = ("### Changes\n\n- one thing\n\n### SHA256\n\n```text\n"
-            "abc  ShamsiTraySetup-1.4.1.exe\n```\n\n"
+            "abc  ShamsiTrayLinux-1.4.1.tar.gz\n```\n\n"
             "The same list rides this release as `SHA256SUMS.txt`.\n\n"
             "### Updating\n\n- **Portable copy**: replace the folder")
     assert release_notes_excerpt(body) == (
@@ -274,11 +274,11 @@ def test_release_notes_excerpt_of_the_shipped_release_body():
         "c3948d0988214684d7a4629c73fd303183793a5aea3763b9d07ec7c4e89b0e61  ShamsiTrayPortable-1.4.7.zip\n"
         "```\n\nThe same list rides this release as `SHA256SUMS.txt`.\n"
         "\n### Updating\n"
-        "\n- **Installed copy**: download `ShamsiTraySetup-*.exe` below and run it.\n"
+        "\n- **Installed copy**: download `ShamsiTrayLinux-*.tar.gz` below and run it.\n"
         "- **Portable copy**: replace the folder with the extracted zip.\n")
     assert release_notes_excerpt(body) == (
         "# Updating\n"
-        "- **Installed copy**: download ShamsiTraySetup-*.exe below and run it.\n"
+        "- **Installed copy**: download ShamsiTrayLinux-*.tar.gz below and run it.\n"
         "- **Portable copy**: replace the folder with the extracted zip.")
 
 
@@ -484,11 +484,11 @@ def _release_payload(tag="v99.0.0", asset=True, prerelease=None, zip_asset=False
         payload["assets"] = []
     if asset:
         payload["assets"].append({
-            "name": f"ShamsiTraySetup-{tag.lstrip('v')}.exe",
+            "name": f"ShamsiTrayLinux-{tag.lstrip('v')}.tar.gz",
             # Offers from other hosts/schemes are refused at the offer boundary,
             # so the stub payload has to carry a pinned-safe URL.
             "browser_download_url": _download_url(
-                tag, f"ShamsiTraySetup-{tag.lstrip('v')}.exe"),
+                tag, f"ShamsiTrayLinux-{tag.lstrip('v')}.tar.gz"),
             "digest": "sha256:" + "ab" * 32,
             "size": size,
         })
@@ -511,7 +511,7 @@ def _feed_payload(tag="v99.0.0", notes="", schema=1, setup=True, zip_asset=False
     assets = []
     if setup:
         assets.append({
-            "name": f"ShamsiTraySetup-{tag.lstrip('v')}.exe",
+            "name": f"ShamsiTrayLinux-{tag.lstrip('v')}.tar.gz",
             "size": setup_size,
             "sha256": setup_sha,
         })
@@ -576,7 +576,7 @@ def test_check_reports_app_update_and_holiday_update(http_server, checker, qtbot
     version, url, sha, notes, size = got["app"][0]
     assert version == "99.0.0"
     assert size == 30644236
-    assert url == _download_url("v99.0.0", "ShamsiTraySetup-99.0.0.exe")
+    assert url == _download_url("v99.0.0", "ShamsiTrayLinux-99.0.0.tar.gz")
     assert sha == "ab" * 32
     assert notes == ""  # this payload carries no release body
     assert got["holidays"] == 1
@@ -594,7 +594,7 @@ def test_check_carries_the_release_notes_to_the_offer(
     download decision is informed before the asset is fetched."""
     handler, base = http_server
     body = ("## What's Changed\n\n* Added the **portable updater**\n\n"
-            "### SHA256\n\n```text\nab  ShamsiTraySetup-99.0.0.exe\n```\n")
+            "### SHA256\n\n```text\nab  ShamsiTrayLinux-99.0.0.tar.gz\n```\n")
     handler.routes["/api"] = (200, {}, _release_payload(body=body))
     handler.routes["/holidays.json"] = (200, {}, _holidays_payload(990001))
     monkeypatch.setattr(APP_CONFIG, "APP_RELEASES_API_URL", f"{base}/api")
@@ -872,10 +872,10 @@ def test_is_valid_sha256_rules():
 def test_find_update_asset_matching_rules():
     payload = {"assets": [
         {"name": "ShamsiTray-1.4.0.zip"},
-        {"name": "ShamsiTraySetup-1.4.0.exe", "browser_download_url": "u"},
+        {"name": "ShamsiTrayLinux-1.4.0.tar.gz", "browser_download_url": "u"},
         {"name": "OtherSetup-1.4.0.exe"},
     ]}
-    assert UpdateChecker._find_update_asset(payload)["name"] == "ShamsiTraySetup-1.4.0.exe"
+    assert UpdateChecker._find_update_asset(payload)["name"] == "ShamsiTrayLinux-1.4.0.tar.gz"
     assert UpdateChecker._find_update_asset({"assets": []}) is None
     assert UpdateChecker._find_update_asset({}) is None
 
@@ -884,24 +884,24 @@ def test_find_update_asset_prefers_tag_version():
     """UPD-2: with duplicate installer assets, the release's own version wins,
     matched as a complete version token so v1.4.1 never selects v1.4.10."""
     payload = {"tag_name": "v99.0.0", "assets": [
-        {"name": "ShamsiTraySetup-98.0.0.exe", "browser_download_url": "stale"},
-        {"name": "ShamsiTraySetup-99.0.0.exe", "browser_download_url": "fresh"},
+        {"name": "ShamsiTrayLinux-98.0.0.tar.gz", "browser_download_url": "stale"},
+        {"name": "ShamsiTrayLinux-99.0.0.tar.gz", "browser_download_url": "fresh"},
     ]}
-    assert UpdateChecker._find_update_asset(payload)["name"] == "ShamsiTraySetup-99.0.0.exe"
+    assert UpdateChecker._find_update_asset(payload)["name"] == "ShamsiTrayLinux-99.0.0.tar.gz"
     # No tag match (or no tag at all) falls back to the first candidate.
     no_tag = {"assets": payload["assets"]}
-    assert UpdateChecker._find_update_asset(no_tag)["name"] == "ShamsiTraySetup-98.0.0.exe"
+    assert UpdateChecker._find_update_asset(no_tag)["name"] == "ShamsiTrayLinux-98.0.0.tar.gz"
     other = {"tag_name": "v100.0.0", "assets": payload["assets"]}
     assert UpdateChecker._find_update_asset(other) is None
     # A version token must match in full: 1.4.1 is not a prefix-match for 1.4.10.
     boundary = {"tag_name": "v1.4.1", "assets": [
-        {"name": "ShamsiTraySetup-1.4.10.exe", "browser_download_url": "future"},
-        {"name": "ShamsiTraySetup-1.4.1.exe", "browser_download_url": "fresh"},
+        {"name": "ShamsiTrayLinux-1.4.10.tar.gz", "browser_download_url": "future"},
+        {"name": "ShamsiTrayLinux-1.4.1.tar.gz", "browser_download_url": "fresh"},
     ]}
     assert UpdateChecker._find_update_asset(boundary)["name"] == \
-        "ShamsiTraySetup-1.4.1.exe"
+        "ShamsiTrayLinux-1.4.1.tar.gz"
     no_exact = {"tag_name": "v1.4.1", "assets": [
-        {"name": "ShamsiTraySetup-1.4.10.exe", "browser_download_url": "future"},
+        {"name": "ShamsiTrayLinux-1.4.10.tar.gz", "browser_download_url": "future"},
     ]}
     assert UpdateChecker._find_update_asset(no_exact) is None
 
@@ -929,11 +929,11 @@ def test_find_update_asset_shape_is_flavor_scoped(monkeypatch):
     land on its own asset - a portable copy must never be offered the exe it
     cannot apply, an installed copy never the zip it does not stage."""
     payload = {"tag_name": "v1.4.0", "assets": [
-        {"name": "ShamsiTraySetup-1.4.0.exe"},
+        {"name": "ShamsiTrayLinux-1.4.0.tar.gz"},
         {"name": "ShamsiTrayPortable-1.4.0.zip"},
     ]}
     # The dev/CI run is the installed flavor.
-    assert UpdateChecker._find_update_asset(payload)["name"] == "ShamsiTraySetup-1.4.0.exe"
+    assert UpdateChecker._find_update_asset(payload)["name"] == "ShamsiTrayLinux-1.4.0.tar.gz"
     monkeypatch.setattr(APP_CONFIG, "IS_PORTABLE_BUILD", True)
     assert UpdateChecker._find_update_asset(payload)["name"] == "ShamsiTrayPortable-1.4.0.zip"
     # A stale zip re-uploaded under both flavors' names matches only its own.
@@ -1016,7 +1016,7 @@ def _recorded_installer(tmp_path, monkeypatch, target="1.4.5"):
     temp.mkdir()
     monkeypatch.setattr(update_checker_module.tempfile, "gettempdir",
                         lambda: str(temp))
-    payload = temp / "ShamsiTraySetup-1.4.5.exe"
+    payload = temp / "ShamsiTrayLinux-1.4.5.tar.gz"
     payload.write_bytes(b"MZ-setup")
     settings = _DictSettings({
         APP_CONFIG.PENDING_INSTALLER_PATH_SETTING_KEY: str(payload),
@@ -1079,7 +1079,7 @@ def test_an_installer_outside_the_temp_dir_is_forgotten_not_deleted(
     temp.mkdir()
     monkeypatch.setattr(update_checker_module.tempfile, "gettempdir",
                         lambda: str(temp))
-    outside = tmp_path / "elsewhere" / "ShamsiTraySetup-1.4.5.exe"
+    outside = tmp_path / "elsewhere" / "ShamsiTrayLinux-1.4.5.tar.gz"
     outside.parent.mkdir()
     outside.write_bytes(b"MZ-setup")
     settings = _DictSettings({
@@ -1138,7 +1138,7 @@ def test_discarding_an_installer_outside_the_temp_dir_only_forgets_it(
     temp.mkdir()
     monkeypatch.setattr(update_checker_module.tempfile, "gettempdir",
                         lambda: str(temp))
-    outside = tmp_path / "elsewhere" / "ShamsiTraySetup-1.4.5.exe"
+    outside = tmp_path / "elsewhere" / "ShamsiTrayLinux-1.4.5.tar.gz"
     outside.parent.mkdir()
     outside.write_bytes(b"MZ-setup")
     settings = _DictSettings({
@@ -1194,7 +1194,7 @@ def test_download_update_streams_and_verifies(http_server, checker, qtbot, tmp_p
     handler, base = http_server
     payload = b"A" * 70000 + b"B" * 30000  # 100 KB: several readyRead chunks
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
 
     progress, failed = [], []
     checker.download_progress.connect(lambda r, t: progress.append((r, t)))
@@ -1232,7 +1232,7 @@ def test_download_sha_mismatch_discards_file(http_server, checker, qtbot, tmp_pa
     handler, base = http_server
     payload = b"real installer bytes"
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
 
     failed, downloaded = [], []
     checker.download_failed.connect(lambda reason: failed.append(reason))
@@ -1256,7 +1256,7 @@ def test_download_truncated_body_keeps_the_prefix_a_retry_resumes(http_server, c
     handler, base = http_server
     payload = b"x" * 60000
     handler.routes["/installer.exe"] = (200, {"Content-Length": str(len(payload))}, payload[:20000])
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
 
     failed = []
@@ -1289,7 +1289,7 @@ def test_a_transport_failure_after_a_valid_resume_keeps_the_prefix(
     retry continues from where the bytes stopped instead of starting over."""
     payload = b"z" * 100000
     prefix = payload[:40000]
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
     part.write_bytes(prefix)
     seen = []
@@ -1343,7 +1343,7 @@ def test_download_resumes_a_part_from_the_byte_it_holds(http_server, checker, qt
     handler.range_support = True
     payload = b"A" * 70000 + b"B" * 30000
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     destination.with_name(destination.name + ".part").write_bytes(payload[:40000])
 
     progress = []
@@ -1366,7 +1366,7 @@ def test_download_takes_the_whole_body_when_the_server_ignores_the_range(http_se
     handler, base = http_server
     payload = b"the real installer" * 4000
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     destination.with_name(destination.name + ".part").write_bytes(payload[:5000])
 
     failed = []
@@ -1388,7 +1388,7 @@ def test_download_restarts_from_zero_when_the_resumed_bytes_fail_the_digest(http
     handler.range_support = True
     payload = b"release bytes" * 2000
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     # A prefix of the right length that belongs to no version of this asset.
     destination.with_name(destination.name + ".part").write_bytes(b"stale" * 2000)
 
@@ -1412,7 +1412,7 @@ def test_download_restarts_from_zero_when_the_server_refuses_the_range(http_serv
     handler.range_status = 416
     payload = b"installer" * 3000
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     destination.with_name(destination.name + ".part").write_bytes(payload[:9000])
 
     failed = []
@@ -1434,7 +1434,7 @@ def test_download_restart_happens_only_once(http_server, checker, qtbot, tmp_pat
     handler, base = http_server
     payload = b"real installer bytes"
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     destination.with_name(destination.name + ".part").write_bytes(b"stale prefix")
 
     failed = []
@@ -1470,7 +1470,7 @@ def test_download_splits_a_large_asset_into_parallel_ranges(http_server, checker
     handler.range_support = True
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
 
     progress = []
@@ -1497,7 +1497,7 @@ def test_download_keeps_one_stream_when_the_server_offers_no_ranges(http_server,
     handler, base = http_server
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
 
     with qtbot.waitSignal(checker.update_downloaded, timeout=20000) as blocker:
         checker.download_update(f"{base}/installer.exe", destination,
@@ -1521,7 +1521,7 @@ def test_download_falls_back_to_one_stream_when_range_gets_get_200(
     handler.ignore_range = True
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
 
     failed = []
@@ -1547,7 +1547,7 @@ def test_cancel_download_during_the_size_probe(http_server, checker, qtbot, tmp_
     handler.head_gate = threading.Event()
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
 
     failed = []
@@ -1578,7 +1578,7 @@ def test_a_disk_write_failure_mid_download_fails_cleanly(
     handler.range_support = True
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
     part_path = os.fspath(part)
 
@@ -1623,7 +1623,7 @@ def test_download_keeps_one_stream_for_an_asset_under_the_floor(http_server, che
     handler.range_support = True
     payload = b"small installer bytes" * 2000
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
 
     with qtbot.waitSignal(checker.update_downloaded, timeout=15000) as blocker:
         checker.download_update(f"{base}/installer.exe", destination,
@@ -1643,7 +1643,7 @@ def test_download_falls_back_when_the_size_probe_is_refused(http_server, checker
     handler.head_status = 405
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
 
     with qtbot.waitSignal(checker.update_downloaded, timeout=20000) as blocker:
         checker.download_update(f"{base}/installer.exe", destination,
@@ -1667,7 +1667,7 @@ def test_cancel_download_stops_every_segment(http_server, checker, qtbot, tmp_pa
     handler.hold_range_start = 5 * _SEGMENT_SPAN      # hold the last segment
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
 
     progress = []
@@ -1709,7 +1709,7 @@ def test_a_failed_segment_keeps_the_contiguous_prefix_a_retry_resumes(http_serve
     handler.hold_range_start = 5 * _SEGMENT_SPAN      # the last range fails
     payload = _segmented_payload()
     handler.routes["/installer.exe"] = (200, {}, payload)
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
 
     progress = []
@@ -1790,7 +1790,7 @@ def test_stopping_mid_download_keeps_the_prefix_the_next_attempt_resumes(
     server = ThreadingHTTPServer(("127.0.0.1", 0), StopMidBody)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+    destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
     part = destination.with_name(destination.name + ".part")
     failed = []
     checker.download_failed.connect(lambda reason: failed.append(reason))
@@ -1853,7 +1853,7 @@ def test_cancel_download_aborts_and_cleans_up(http_server, checker, qtbot, tmp_p
     thread2 = threading.Thread(target=server2.serve_forever, daemon=True)
     thread2.start()
     try:
-        destination = tmp_path / "ShamsiTraySetup-99.0.0.exe"
+        destination = tmp_path / "ShamsiTrayLinux-99.0.0.tar.gz"
         failed = []
         checker.download_failed.connect(lambda reason: failed.append(reason))
 
@@ -2242,7 +2242,7 @@ def test_the_feed_answers_the_round_without_touching_the_api(
     version, url, sha, notes, size = got["app"][0]
     assert version == "99.0.0"
     # The URL is a function of the tag and the file name, never a stored field.
-    assert url == _download_url("v99.0.0", "ShamsiTraySetup-99.0.0.exe")
+    assert url == _download_url("v99.0.0", "ShamsiTrayLinux-99.0.0.tar.gz")
     assert sha == "ab" * 32
     assert size == 30644236
     assert notes == "# Changes\n- one thing"
@@ -2441,9 +2441,9 @@ def test_parse_release_feed_normalizes_into_the_api_shape():
         "tag_name": "v1.5.0",
         "body": "- fixed",
         "assets": [{
-            "name": "ShamsiTraySetup-1.5.0.exe",
+            "name": "ShamsiTrayLinux-1.5.0.tar.gz",
             "browser_download_url": release_asset_url(
-                "v1.5.0", "ShamsiTraySetup-1.5.0.exe"),
+                "v1.5.0", "ShamsiTrayLinux-1.5.0.tar.gz"),
             "digest": "sha256:" + "ab" * 32,
             "size": 30644236,
         }],
@@ -2520,7 +2520,7 @@ def test_the_stored_answer_keeps_only_what_a_304_must_re_emit(update_cache):
     payload = {
         "tag_name": "v9.9.9", "body": "- a row", "prerelease": False,
         "published_at": "2026-01-01T00:00:00Z", "author": {"login": "x"},
-        "assets": [{"name": "ShamsiTraySetup-9.9.9.exe",
+        "assets": [{"name": "ShamsiTrayLinux-9.9.9.tar.gz",
                     "browser_download_url": "https://github.com/x.exe",
                     "digest": "sha256:" + "ab" * 32, "size": 5,
                     "download_count": 9, "uploader": {"login": "x"}}],
@@ -2533,7 +2533,7 @@ def test_the_stored_answer_keeps_only_what_a_304_must_re_emit(update_cache):
     assert answer["prerelease"] is False
     assert "published_at" not in answer and "author" not in answer
     assert answer["assets"] == [{
-        "name": "ShamsiTraySetup-9.9.9.exe",
+        "name": "ShamsiTrayLinux-9.9.9.tar.gz",
         "browser_download_url": "https://github.com/x.exe",
         "digest": "sha256:" + "ab" * 32,
         "size": 5,

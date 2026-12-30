@@ -160,6 +160,8 @@ def _answer_delete_ask(window, *, keyboard: bool):
         # closes; the real desktop hands activation back to the manager
         # before the delete handler resumes.
         window.activateWindow()
+        if QApplication.platformName() == "offscreen":
+            QApplication.setActiveWindow(window)
 
     timer.timeout.connect(answer)
     timer.start(50)

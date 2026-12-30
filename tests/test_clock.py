@@ -7,7 +7,7 @@ from PySide6.QtCore import QTimer
 import jdatetime
 
 from utils.event_io import make_event_key
-from utils.native_events import TimeChangeEventFilter
+from utils.system_events import SystemEventWatcher
 
 
 def test_schedule_next_midnight_check_plans_until_midnight(tray):
@@ -86,15 +86,16 @@ def test_minute_tick_skips_when_date_unchanged(tray, monkeypatch):
     assert len(icons) == 1
 
 
-def test_time_change_filter_is_inactive_off_windows(qtbot):
+def test_system_event_watcher_detects_sleep_resume(qtbot):
     seen = []
-    event_filter = TimeChangeEventFilter(lambda: seen.append(1))
-    # Non-Windows message streams are ignored; nothing may crash or fire.
-    result = event_filter.nativeEventFilter("windows_generic_MSG", None)
-    assert result in ((False, 0), False)
-    result = event_filter.nativeEventFilter("cocoa_msg_event", None)
-    assert result in ((False, 0), False)
-    assert seen == []
+    watcher = SystemEventWatcher(lambda: seen.append(1), enable_dbus=False)
+    try:
+        watcher.on_prepare_for_sleep(True)
+        assert seen == []
+        watcher.on_prepare_for_sleep(False)
+        assert seen == [1]
+    finally:
+        watcher.stop()
 
 
 # --- WM_TIMECHANGE coalescing -------------------------------------------------
@@ -156,8 +157,8 @@ def test_single_time_change_is_not_lost_to_the_debounce(tray, monkeypatch, qtbot
 
 
 def test_time_change_filter_feeds_the_coalescer(tray):
-    """The installed filter must feed the coalescer, never the work directly."""
-    assert tray.event_filter.on_time_change_callback == tray._on_system_time_change
+    """The installed Linux system event watcher must feed the coalescer."""
+    assert tray.event_watcher.on_time_change_callback == tray._on_system_time_change
 
 
 # --- the minute tick on the wall clock -------------------------------------------

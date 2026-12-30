@@ -1,6 +1,5 @@
 """The snooze confirmation's elapsed-time line and press-safe hold."""
-import ctypes
-import sys
+import subprocess
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt, QTimer
@@ -12,25 +11,27 @@ from utils.ui_helpers import legible_on
 
 
 def _clock() -> float:
-    """The wall clock the line is measured on.
-
-    The hold's ``remainingTime`` is the timer's own coarse answer (a coarse
-    timer may wake up to 5% early, and the 33 ms frame timer jitters across
-    Windows' ~15.6 ms tick), so a fraction read from it stepped visibly.
-    A monotonic deadline makes the fill linear whatever the frames do.
-    """
+    """Monotonic clock for smooth elapsed-time progress painting."""
     return time.monotonic()
 
 
 def animations_enabled() -> bool:
-    """Respect Windows' animation setting; an unreadable setting stays animated."""
-    if sys.platform != "win32":
-        return True
-    enabled = ctypes.c_int()
+    """Respect the Linux desktop animation preference; default to animated."""
     try:
-        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
-            return bool(enabled.value)
-    except (AttributeError, OSError):
+        result = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"],
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+            check=False,
+        )
+        if result.returncode == 0:
+            value = result.stdout.strip().lower()
+            if value == "false":
+                return False
+            if value == "true":
+                return True
+    except (OSError, subprocess.SubprocessError):
         pass
     return True
 

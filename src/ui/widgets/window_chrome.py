@@ -7,8 +7,6 @@ close/minimize buttons and the Windows style tweak that restores native
 minimize/sysmenu behaviour on frameless top-level windows. Every tool window
 (date converter, tutorial, event manager, holiday viewer) reuses it from here.
 """
-import sys
-
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QHBoxLayout, QLabel
@@ -20,13 +18,6 @@ from utils.ui_helpers import FocusRingButton, window_title_button_stylesheets
 logger = setup_logging(__name__)
 CLOSE_WINDOW_ACCESSIBLE_NAME = "بستن پنجره"
 MINIMIZE_WINDOW_ACCESSIBLE_NAME = "کوچک کردن پنجره"
-
-try:
-    import win32con
-    import win32gui
-    WIN32_AVAILABLE = True
-except ImportError:
-    WIN32_AVAILABLE = False
 
 
 class WindowTitleBar(QHBoxLayout):
@@ -80,19 +71,5 @@ class WindowTitleBar(QHBoxLayout):
 
 
 def apply_windows_styles(window) -> None:
-    """Restore native minimize/sysmenu behaviour for a frameless top-level window.
-
-    No-op off Windows or when pywin32 is unavailable (tests, other platforms).
-    """
-    if sys.platform != "win32" or not WIN32_AVAILABLE:
-        return
-    try:
-        hwnd = window.winId().__int__()
-        style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
-        style |= win32con.WS_MINIMIZEBOX | win32con.WS_SYSMENU
-        win32gui.SetWindowLong(hwnd, win32con.GWL_STYLE, style)
-        win32gui.SetWindowPos(hwnd, None, 0, 0, 0, 0,
-                              win32con.SWP_FRAMECHANGED | win32con.SWP_NOMOVE |
-                              win32con.SWP_NOSIZE | win32con.SWP_NOZORDER)
-    except Exception as e:
-        logger.warning(f"Could not apply Windows window styles: {e}")
+    """No-op compatibility hook: Linux window managers honor Qt window flags directly."""
+    return None

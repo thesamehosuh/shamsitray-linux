@@ -13,8 +13,6 @@ toggles - by design: it is the composition layer for exactly those
 callbacks, the same localized reach the event manager takes on controller
 state through ``event_service``.
 """
-import sys
-
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidgetAction
 
@@ -70,13 +68,9 @@ def add_help_action(tray, menu):
 
 
 def add_startup_action(tray, menu):
-    if not sys.platform.startswith('win'):
-        return
     action = QWidgetAction(menu)
-    # The tick is a claim about Windows' Run key, and the write behind it can be
-    # refused (a locked-down hive, an access-denied delete): the row re-reads
-    # the application setting after the handler ran, so a refusal leaves the
-    # tick showing what is actually true.
+    # Re-reads the application setting after the handler runs, so a failed
+    # XDG autostart write leaves the tick showing what is actually true.
     widget = IconCheckboxActionWidget("راه اندازی همراه با سیستم", tray.is_open_at_login,
                                       parent=menu,
                                       state_source=lambda: tray.is_open_at_login)

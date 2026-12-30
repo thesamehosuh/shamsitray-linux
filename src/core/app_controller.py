@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 import jdatetime
-from PySide6.QtCore import (QCoreApplication, QEvent, QEventLoop, QRect, QTimer,
+from PySide6.QtCore import (QEvent, QEventLoop, QRect, QTimer,
                             QUrl, Qt)
 from PySide6.QtGui import QCursor, QDesktopServices, QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
@@ -91,10 +91,10 @@ from utils.event_io import (
 from utils.holiday_io import read_version, resolve_holidays_store
 from utils.json_settings import JsonSettings
 from utils.logger import setup_logging
-from utils.native_events import TimeChangeEventFilter
+from utils.autostart import XdgAutostart
+from utils.linux_theme import LinuxThemeBackend
 from utils.notification_sound import play_reminder_sound, prewarm_reminder_sound
-from utils.startup_registry import RUN_KEY_PATH, StartupRegistry
-from utils.windows_theme import WindowsThemeBackend
+from utils.system_events import SystemEventWatcher
 from utils.ui_helpers import (center_on_screen, create_tray_pixmap,
                               global_scrollbar_stylesheet, legible_on)
 
@@ -203,17 +203,15 @@ NOMINAL_TASKBAR_DARK_GROUND = "#202020"
 # distinction is made with JsonSettings.contains() in _load_settings.
 
 def _startup_executable_value() -> str:
-    """The quoted executable path the autostart Run entry should hold.
+    """The ``Exec=`` command the XDG autostart ``.desktop`` entry should hold.
 
-    Frozen builds point at the running executable; development runs resolve
-    ``sys.argv[0]`` to an ABSOLUTE path first - a bare relative name would make
-    the Run entry depend on whatever working directory the process happened to
-    be launched from, and the entry would not survive a launch from another
-    directory.
+    Frozen builds point at the running binary; source/venv runs invoke
+    ``sys.executable`` with the resolved entry script so desktop environments
+    can launch it directly regardless of working directory.
     """
     if getattr(sys, 'frozen', False):
         return f'"{sys.executable}"'
-    return f'"{Path(sys.argv[0]).resolve()}"'
+    return f'"{sys.executable}" "{Path(sys.argv[0]).resolve()}"'
 
 
 def _unquote_run_value(value: object) -> str:
@@ -290,21 +288,18 @@ class SystemTrayIcon(QSystemTrayIcon):
     """The main application controller, managing the tray icon, windows, and settings."""
 
     def __init__(self, settings: Optional[JsonSettings] = None,
-                 startup_registry: Optional[StartupRegistry] = None,
-                 theme_backend: Optional[WindowsThemeBackend] = None,
-                 launched_by_updater: bool = False):
+                 startup_registry: Optional[XdgAutostart] = None,
+                 theme_backend: Optional[LinuxThemeBackend] = None,
+                 launched_by_updater: bool = False,
+                 standalone_mode: bool = False):
         super().__init__()
         self.settings = settings if settings is not None else JsonSettings()
-        # An updater-launched successor has a bounded readiness deadline; its
-        # boot reconciliation must not wait on another copy's autostart lock.
         self._launched_by_updater = launched_by_updater
-        # Every autostart registry operation goes through this seam, so the
-        # policy below can be driven against an in-memory backend in tests
-        # without touching the real HKCU hive.
-        self.startup_registry = startup_registry if startup_registry is not None else StartupRegistry()
-        # The 'system' theme mode's winreg read works the same way: a backend
-        # that can stand in for the real unreadable host in tests.
-        self.theme_backend = theme_backend if theme_backend is not None else WindowsThemeBackend()
+        self.standalone_mode = bool(standalone_mode)
+        # Injectable autostart & theme seams so tests never touch ~/.config/autostart
+        # or depend on the host desktop theme.
+        self.startup_registry = startup_registry if startup_registry is not None else XdgAutostart()
+        self.theme_backend = theme_backend if theme_backend is not None else LinuxThemeBackend()
         self.holidays_cache = resolve_holidays_store()
         # The bundled data covers a limited year range, and a missing current
         # year is a silent cliff - Fridays still render red while official
@@ -369,6 +364,9 @@ class SystemTrayIcon(QSystemTrayIcon):
         # The card's ordering under the popup ends with it: the popup leaving
         # is what raises the card back over whatever it left on top.
         self.calendar_widget.popup_hidden.connect(self._on_calendar_popup_hidden)
+        self.calendar_widget.menu_requested.connect(self._open_standalone_menu)
+        if self.standalone_mode:
+            self.calendar_widget.set_standalone_mode(True)
 
         # F1 works from anywhere in the app - the popup, a tool window, the
         # manager's editor - and from a cold start, before the popup has ever
@@ -546,15 +544,16 @@ class SystemTrayIcon(QSystemTrayIcon):
         self._time_change_timer = QTimer(self)
         self._time_change_timer.setSingleShot(True)
         self._time_change_timer.timeout.connect(self._handle_system_time_change)
-        # Windows theme changes (WM_SETTINGCHANGE / ImmersiveColorSet) get the
-        # same coalescing treatment - they can also arrive as bursts.
+        # Linux desktop theme changes (XDG Portal colorSchemeChanged) get the
+        # same coalescing treatment as clock/resume events.
         self._theme_change_timer = QTimer(self)
         self._theme_change_timer.setSingleShot(True)
         self._theme_change_timer.timeout.connect(self._handle_system_theme_change)
-        self.event_filter = TimeChangeEventFilter(
+        self.event_watcher = SystemEventWatcher(
             self._on_system_time_change,
-            on_setting_change_callback=self._on_system_setting_change)
-        QCoreApplication.instance().installNativeEventFilter(self.event_filter)
+            on_theme_change_callback=self._on_system_theme_signal,
+            parent=self,
+        )
         # A monitor appearing, leaving or becoming primary moves the tray (and
         # the work area the reminder card anchors on): the app-level signals
         # re-target it. Per-screen work-area moves ride the card's own screen
@@ -656,32 +655,24 @@ class SystemTrayIcon(QSystemTrayIcon):
         # jump over a fire time must be evaluated now, not on the old arm.
         self.schedule_next_minute_tick()
 
+    def _on_system_theme_signal(self):
+        """Desktop color scheme flipped: debounce before re-reading theme."""
+        self._theme_change_timer.start(TIME_CHANGE_COALESCE_MS)
+
     def _on_system_setting_change(self, section: str):
-        """A WM_SETTINGCHANGE arrived: debounce by section."""
+        """Compatibility shim kept for tests triggering theme re-reads."""
         if section == "ImmersiveColorSet":
             self._theme_change_timer.start(TIME_CHANGE_COALESCE_MS)
 
     def _handle_system_theme_change(self):
-        """Re-read the Windows theme after a light/dark switch.
-
-        Applies while the stored preference is "system" (or absent) - an
-        explicit "light"/"dark" choice always wins, and the tray menu's theme
-        row is what sets either. The tray icon repaints before both gates
-        regardless: its colors are judged against the taskbar strip
-        (``taskbar_uses_light``, the shell mode), which arrives on the same
-        broadcast but can shift while the app theme - the only thing the
-        gates argue about - does not, so a pinned choice or an unchanged
-        verdict is not evidence the strip kept its side.
-        """
-        if not sys.platform == 'win32':
-            return
+        """Re-read the Linux desktop theme after a light/dark switch."""
         self.update_tray_icon(force=True)
         if self._theme_choice() != APP_CONFIG.Theme.SYSTEM:
             return
         detected = self._get_windows_theme()
         if detected == self.current_theme:
             return
-        logger.info(f"Windows theme changed to {detected}; the theme "
+        logger.info(f"Desktop theme changed to {detected}; the theme "
                     f"preference is \"system\", following it.")
         self.current_theme = detected
         self._apply_theme()
@@ -2680,17 +2671,39 @@ class SystemTrayIcon(QSystemTrayIcon):
             return
         screen_geo = screen.availableGeometry()
         widget_size = self.calendar_widget.size()
-        x = screen_geo.right() - widget_size.width() - 10 # Small gap so the widget doesn't touch the tray icon
-        y = screen_geo.bottom() - widget_size.height() - 45 # Fallback offset to keep widget above taskbar
-        if tray_geom.isValid():
-            x = tray_geom.center().x() - widget_size.width() // 2
-            y = tray_geom.top() - widget_size.height() - 5
-            x = max(screen_geo.left(), min(x, screen_geo.right() - widget_size.width()))
-            y = max(screen_geo.top(), min(y, screen_geo.bottom() - widget_size.height()))
+        if self.standalone_mode:
+            x = screen_geo.center().x() - widget_size.width() // 2
+            y = screen_geo.center().y() - widget_size.height() // 2
+        else:
+            x = screen_geo.right() - widget_size.width() - 10
+            y = screen_geo.bottom() - widget_size.height() - 12
+            has_real_tray_geom = (
+                tray_geom.isValid()
+                and tray_geom.width() > 0
+                and tray_geom.height() > 0
+            )
+            if has_real_tray_geom:
+                x = tray_geom.center().x() - widget_size.width() // 2
+                # Linux panels sit at the top on GNOME/XFCE/Waybar-top and at the
+                # bottom on KDE/Cinnamon/Waybar-bottom: open below a top bar and
+                # above a bottom bar.
+                if tray_geom.center().y() < screen_geo.center().y():
+                    y = tray_geom.bottom() + 6
+                else:
+                    y = tray_geom.top() - widget_size.height() - 6
+                x = max(screen_geo.left(), min(x, screen_geo.right() - widget_size.width()))
+                y = max(screen_geo.top(), min(y, screen_geo.bottom() - widget_size.height()))
         self.calendar_widget.move(int(x), int(y))
         self.calendar_widget.show()
+        self.calendar_widget.raise_()
         self.calendar_widget.activateWindow()
         self._yield_reminder_card_to_calendar()
+
+    def _open_standalone_menu(self, global_pos) -> None:
+        """Show the full tray menu anchored to the calendar's standalone menu button."""
+        menu = self.contextMenu()
+        if menu is not None:
+            menu.popup(global_pos)
 
     def _prewarm_calendar(self):
         # Prewarming prepares a HIDDEN window for its first real open; if the
@@ -2746,17 +2759,14 @@ class SystemTrayIcon(QSystemTrayIcon):
         ownership check and conditional write happen inside the lock, so an
         entry another copy published after an earlier read is still kept.
         """
-        if not sys.platform.startswith('win'):
-            logger.warning("Auto-start is only supported on Windows.")
-            return False
         try:
             with autostart_run_lock(APP_CONFIG.AUTOSTART_RUN_VALUE_NAME,
                                     wait_s=wait_s):
                 return self._apply_startup_registry(enable,
                                                     preserve_other_copy)
         except AutostartBusyError as e:
-            logger.warning("Autostart Run-entry operation refused (%s); "
-                           "leaving the registry unchanged.", e)
+            logger.warning("Autostart entry operation refused (%s); "
+                           "leaving XDG autostart unchanged.", e)
             return False
 
     def _apply_startup_registry(self, enable: bool,
@@ -2772,12 +2782,10 @@ class SystemTrayIcon(QSystemTrayIcon):
                                 "portable copy; leaving it in place (toggle "
                                 "this copy's autostart to reassign it).")
                     return True
-            # The path must be quoted to support spaces when the app is frozen
-            # or installed in Program Files.
             if not self.startup_registry.write(executable_path):
-                logger.error(f"Could not write the startup registry key ({RUN_KEY_PATH}).")
+                logger.error("Could not write the XDG autostart entry.")
                 return False
-            logger.info(f"Set startup registry key to: {executable_path}")
+            logger.info(f"Set XDG autostart Exec to: {executable_path}")
             return True
         if APP_CONFIG.IS_PORTABLE_BUILD:
             current_value = self.startup_registry.read()
@@ -2815,26 +2823,7 @@ class SystemTrayIcon(QSystemTrayIcon):
         logger.info(f"Setting 'Open at Login' to {checked}.")
 
     def _validate_and_apply_startup_setting(self):
-        """Align the Windows Run entry with the autostart preference.
-
-        Opt-out behaviour, three states:
-        - Missing preference (first initialization of the setting / fresh
-          install): the Run entry is created FIRST and the preference is
-          persisted only after the registry write succeeded. A failed write
-          leaves the preference unset (next launch retries the default) and the
-          in-memory state honestly OFF, so the checkbox can never claim a
-          startup that Windows will not do.
-        - Existing preference OFF: stays OFF - never re-enabled - and a stale Run
-          entry (e.g. left behind by a failed delete once) is healed away so
-          Windows and the app agree.
-        - Existing preference ON: the Run value is validated to point at this
-          executable and re-applied when it drifted. On a portable copy an
-          entry naming another copy's LIVE executable is left in place (only
-          the user's explicit toggle reassigns the shared value name); a
-          missing entry or a stale path of a moved copy is repaired.
-        """
-        if not sys.platform.startswith('win'):
-            return
+        """Align the XDG autostart entry with the autostart preference."""
         # An updater-launched successor must reach its readiness signal before
         # the updater's launch-confirm window closes, so its reconciliation
         # never waits on another copy's autostart lock; a busy lock defers the

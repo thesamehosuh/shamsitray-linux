@@ -46,9 +46,10 @@ def _theme_display_name(slug: str) -> str:
 
 
 def _installed_data_home(app_name: str) -> Path:
-    """The per-user data root of an installed copy."""
-    return Path(os.environ.get('LOCALAPPDATA',
-                               str(Path.home() / 'AppData' / 'Local'))) / app_name
+    """The per-user XDG data root of an installed copy on Linux."""
+    xdg_data = os.environ.get('XDG_DATA_HOME', '').strip()
+    base = Path(xdg_data) if xdg_data else (Path.home() / '.local' / 'share')
+    return base / app_name.lower()
 
 
 def _frozen_app_dir() -> Path:
@@ -99,7 +100,7 @@ class Config:
     COMPANY_NAME = "ShamsiTray"
     # Must match build/SetupScript.iss and build/details.txt; run
     # `python build/check_versions.py` before tagging a release.
-    APP_VERSION = "1.4.1"
+    APP_VERSION = "1.5.0"
 
     # --- Paths (dynamically calculated) ---
     if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
@@ -107,13 +108,13 @@ class Config:
     else:
         PROJECT_ROOT = Path(__file__).resolve().parent.parent
     ASSETS_DIR = PROJECT_ROOT / 'assets'
-    ICON_PATH = ASSETS_DIR / 'images' / 'icons' / 'icon.ico'
+    ICON_PATH = ASSETS_DIR / 'images' / 'icons' / 'logo.png'
     FONT_DIR = ASSETS_DIR / 'fonts'
     TUTORIAL_GIF_PATH = ASSETS_DIR / 'images' / 'welcome.gif'
     HOLIDAYS_FILE_PATH = ASSETS_DIR / 'data' / 'holidays.json'
 
-    # --- User Data Paths (%LOCALAPPDATA%/'APP_NAME' installed; beside the exe
-    # in a Data folder when resolved portable) ---
+    # --- User Data Paths ($XDG_DATA_HOME/shamsitray installed; beside the
+    # binary in a Data folder when resolved portable) ---
     IS_PORTABLE_BUILD, USER_DATA_DIR = _resolve_flavor_and_data_home(APP_NAME)
     # Retained missing-marker warning: main() logs it once the boot recovery
     # and the user-data dirs exist, so the windowed build's log receives it.
@@ -169,7 +170,7 @@ class Config:
     # stick is plugged into is exactly what a portable distribution must not
     # do. The contains()-over-value() missing-vs-False distinction the
     # controller applies to the preference keeps its home in app_controller.
-    AUTOSTART_RUN_VALUE_NAME = "ShamsiTray Portable" if IS_PORTABLE_BUILD else APP_NAME
+    AUTOSTART_RUN_VALUE_NAME = "shamsitray-portable.desktop" if IS_PORTABLE_BUILD else "shamsitray.desktop"
     AUTOSTART_FIRST_RUN_DEFAULT = not IS_PORTABLE_BUILD
     CURRENT_THEME_CHOICE_SETTING_KEY = "Appearance/ThemeChoice"
     # The gallery's favorite themes: a JSON list of theme keys, written the
@@ -252,7 +253,8 @@ class Config:
     # the needless failure that shape produces is an update check asking one
     # host for the release and another for the holiday file.
     # build/make_update_test_repo.py rewrites exactly this line.
-    UPDATE_REPO_SLUG = "ShamsiTray/ShamsiTray"
+    UPDATE_REPO_SLUG = "thesamehosuh/shamsitray-linux"
+    UPSTREAM_WINDOWS_REPO_URL = "https://github.com/ShamsiTray/ShamsiTray"
     # The PRIMARY app-update source: a file the release step commits beside the
     # release it describes, so a check spends none of GitHub's 60-an-hour API
     # allowance - one address can be shared by a whole mobile carrier's users
@@ -272,9 +274,9 @@ class Config:
     # --- Font Families ---
     FONT_FAMILY = "Vazirmatn"
     GREGORIAN_FONT_FAMILY = "Inter"
-    # Font Awesome Free (SIL OFL 1.1) — the Pro font must never ship in this
-    # MIT-licensed repo. Qt reports the bundled OTF's typographic family.
-    FONT_AWESOME_FAMILY = "Font Awesome 7 Free"
+    # Use the explicit Solid family name so Linux Fontconfig never resolves to
+    # a host-installed Font Awesome Regular face that lacks Solid-only glyphs.
+    FONT_AWESOME_FAMILY = "Font Awesome 7 Free Solid"
 
     # --- Theme registry ---------------------------------------------------------
     # Every palette lives in ``themes.py`` (the stock dark theme included);

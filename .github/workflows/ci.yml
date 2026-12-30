@@ -4,24 +4,43 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
+    branches: [main]
 
 jobs:
-  windows:
-    # The gates live in the reusable build workflow, so a pull request and a
-    # release run the same checks, in the same order, on the same runner - one
-    # definition, no drift. CI stops after them (package: false): freezing the
-    # app and compiling an installer on every PR would spend ten minutes
-    # proving what the release pipeline proves on the tag.
-    uses: ./.github/workflows/windows.yml
-    with:
-      package: false
-    permissions:
-      contents: read
+  test:
+    name: Linux Test & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Qt system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Check version consistency
+        run: python build/check_versions.py
+
+      - name: Lint with ruff
+        run: ruff check src/ tests/ run.py build/
+
+      - name: Run self-check
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python run.py --self-check
+
+      - name: Run pytest
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTEST_QT_API: pyside6
+        run: pytest

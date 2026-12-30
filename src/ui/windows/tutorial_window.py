@@ -46,7 +46,11 @@ class TutorialWindow(BaseFramelessWindow):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(20, 20, 20, 20)
         main_layout.setSpacing(15)
-        self.message_label = QLabel("برای دسترسی آسان، می‌توانید آیکون برنامه را از بخش آیکون‌های پنهان ویندوز، به نوار وظیفه اصلی بکشید.")
+        self.message_label = QLabel(
+            "شمسى‌تری در ناحیه اعلان (System Tray) میزکار شما اجرا می‌شود. "
+            "اگر میزکار شما ناحیه اعلان ندارد (مثل گنوم بدون افزونه AppIndicator)، "
+            "پنجره تقویم به صورت مستقیم با دکمه «منو» در دسترس است."
+        )
         self.message_label.setWordWrap(True)
         self.message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         main_layout.addWidget(self.message_label)

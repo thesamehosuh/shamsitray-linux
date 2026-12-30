@@ -565,7 +565,9 @@ class EventManagerWindow(BaseFramelessWindow):
     events_changed = Signal()
     TASKBAR_ICON = True  # taskbar entry so a minimized manager can be reopened
 
-    WIDTH, HEIGHT = 580, 528
+    # +8px over the original Windows height so Linux FreeType Vazirmatn metrics
+    # keep the basic reminder editor anchored at EDITOR_PREFERRED_TOP_PX.
+    WIDTH, HEIGHT = 580, 536
     # The editor overlay keeps this much air on the window's edges even in
     # its tallest honest state: that state (reminder on, the custom lead
     # row open, the daily row visible) hints taller than the window itself,

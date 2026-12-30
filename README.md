@@ -1,6 +1,6 @@
-<div dir="ltr" align=center>
-    
-[**فارسی**](README.fa.md)
+<div dir="ltr" align="center">
+
+[**فارسی**](README.fa.md) · [**Windows Version (Upstream)**](https://github.com/ShamsiTray/ShamsiTray)
 </div>
 
 <div align="center">
@@ -8,25 +8,24 @@
 </div>
 
 <h1 align="center">
-	ShamsiTray
+	ShamsiTray Linux
 </h1>
 
 <div align="center">
-ShamsiTray is a lightweight Persian (Jalali/Shamsi) calendar app for Windows that displays the current day of the month in the system tray as an icon. It provides an intuitive calendar popup, a date conversion tool, holiday tracking, and the ability to add user events to dates.
+A lightweight Persian (Jalali/Shamsi) calendar app for Linux (Wayland & X11) that lives in your system tray — and gracefully falls back to a standalone desktop window on environments without a tray (such as vanilla GNOME).
 
-### 
-<a href="https://github.com/ShamsiTray/ShamsiTray/releases/download/v1.4.1/ShamsiTraySetup-1.4.1.exe">
-  <img src="https://img.shields.io/badge/Download-Green?style=flat" width="150" />
-</a>
 <br>
 
-[![Windows Only](https://custom-icon-badges.demolab.com/badge/Windows%20Only-0078D6?logo=windows11&logoColor=white)](#) [![Portable](https://custom-icon-badges.demolab.com/badge/-Portable-3979B8?style=flat&logo=package&logoColor=white)](https://github.com/ShamsiTray/ShamsiTray/releases/download/v1.4.1/ShamsiTrayPortable-1.4.1.zip) [![Downloads](https://img.shields.io/github/downloads/ShamsiTray/ShamsiTray/total?style=flat&logo=github&label=Downloads&labelColor=27303D&color=0D1117)](#)
+[![Linux](https://img.shields.io/badge/Linux-Wayland%20%26%20X11-FCC624?style=flat&logo=linux&logoColor=black)](#)
+[![MIT License](https://img.shields.io/badge/License-MIT-3979B8?style=flat)](#)
+[![Windows Version](https://img.shields.io/badge/Windows%20Version-ShamsiTray%2FShamsiTray-0078D6?style=flat&logo=windows11&logoColor=white)](https://github.com/ShamsiTray/ShamsiTray)
 
 </div>
 
-> ShamsiTray is not code-signed, so Microsoft Defender SmartScreen may show a warning when you first launch it. If you downloaded ShamsiTray from the official GitHub repository, click **More info** → **Run anyway** to continue.
+> Looking for Windows? Use the original upstream project: [**ShamsiTray/ShamsiTray**](https://github.com/ShamsiTray/ShamsiTray).
+> This repository is a dedicated Linux port forked from upstream.
 
-## 🖼️ Pictures
+## 🖼️ Screenshots
 <div align="center">
   <p>
     <img src="assets/images/screenshots/tray-open.png" width="207" alt="Calendar popup" title="Calendar popup" />
@@ -39,34 +38,90 @@ ShamsiTray is a lightweight Persian (Jalali/Shamsi) calendar app for Windows tha
 
 ## ✨ Features
 
-- Displays today's Shamsi (Jalali) date in the Windows system tray, with a compact calendar popup and a detailed tooltip.
-- **Date Converter and Date Distance:** Convert between Shamsi (Jalali) and Gregorian dates, or calculate the distance between any two dates.
-- **Events and Reminders:** Add events with optional monthly or yearly recurrence, and set reminders for the event day or up to 30 days beforehand.
-- **Event Manager:** Search, filter, edit, import, and export your events in one place.
-- **Holiday Viewer:** Browse official holidays year by year, with holiday data updated from GitHub.
-- **Themes:** Choose from 70+ dark and light themes, preview them before applying, and save favorites.
-- **Portable Version:** Run ShamsiTray without installation by extracting the ZIP anywhere. Your settings and data are stored in a `Data` folder beside the app.
-- **Automatic Updates:** Built-in updater for both the installed and portable versions.
+- **System Tray + Standalone Window Mode:** Shows today's Shamsi (Jalali) day in your panel tray (KDE Plasma, XFCE, Cinnamon, MATE, LXQt, Hyprland/Sway + Waybar, GNOME + AppIndicator) — and automatically opens as a clean standalone window with a built-in **Menu** button when no system tray is available (e.g. vanilla GNOME or minimal WMs).
+- **Wayland & X11 Native:** Uses native Wayland interactive window dragging (`startSystemMove`), smart top/bottom panel popup placement, XDG Desktop Portal theme detection, and `shamsitray.desktop` app identity.
+- **Date Converter & Date Distance:** Convert between Shamsi (Jalali) and Gregorian dates, or compute the exact distance between any two dates.
+- **Events & Reminders:** Add one-time, monthly, or yearly recurring events with reminders up to 30 days in advance and desktop reminder chimes (PipeWire / PulseAudio / libcanberra / ALSA).
+- **Event Manager:** Search, filter, edit, import, and export your events.
+- **Holiday Viewer:** Browse official Iranian holidays year by year, with automatic holiday data updates.
+- **70+ Themes:** Dark and light themes with live preview, favorites, and automatic follow-desktop-theme mode via XDG Desktop Portal / `gsettings` / `kdeglobals`.
+- **XDG Native:** Stores user data in `$XDG_DATA_HOME/shamsitray` (`~/.local/share/shamsitray`), registers login autostart via `$XDG_CONFIG_HOME/autostart/shamsitray.desktop`, and reacts to suspend/resume & clock jumps via `systemd-logind` D-Bus + clock-drift detection (works on non-systemd distros too).
+
+## 📦 Installation
+
+### Quick Install (Any Linux Distro)
+
+Requires Python 3.12+ and Qt 6 / PySide6 (automatically installed in an isolated venv if not already provided by your distro).
+
+```bash
+git clone https://github.com/thesamehosuh/shamsitray-linux.git
+cd shamsitray-linux
+./packaging/install.sh
+```
+
+To uninstall (keeps your events & settings unless `--purge` is passed):
+
+```bash
+./packaging/uninstall.sh
+```
+
+### Distro Dependencies (Optional — Faster with System PySide6)
+
+- **Arch Linux / Manjaro / EndeavourOS:**
+  ```bash
+  sudo pacman -S python pyside6 python-jdatetime
+  ```
+  Or build a native package with the included [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD).
+- **Fedora:**
+  ```bash
+  sudo dnf install python3 python3-pyside6 libcanberra-gtk3
+  ```
+- **Debian / Ubuntu / Mint / Pop!_OS:**
+  ```bash
+  sudo apt install python3-venv libegl1 libgl1 libxkbcommon0 libdbus-1-3 libcanberra-gtk3-module
+  ```
+- **openSUSE:**
+  ```bash
+  sudo zypper install python3-pyside6 libcanberra-gtk3-module
+  ```
+
+### Running from Source
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python run.py
+```
+
+## 🖥️ Desktop Environment Notes
+
+- **KDE Plasma, XFCE, Cinnamon, MATE, LXQt, Hyprland/Sway (Waybar):** System tray works out of the box. Popup automatically opens below top panels and above bottom panels.
+- **GNOME:**
+  - With the [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension enabled, ShamsiTray runs directly in the top bar.
+  - Without AppIndicator, ShamsiTray automatically launches in **Standalone Window Mode** (`shamsitray --window`) with a built-in **منو** (Menu) button so every feature stays reachable.
+- **Custom Bars / Tiling WMs (Waybar, Polybar, tint2):**
+  - Force tray glyph contrast for light or dark bars with `SHAMSITRAY_PANEL_THEME=light` or `SHAMSITRAY_PANEL_THEME=dark`.
+  - Override or mute reminder chimes with `SHAMSITRAY_REMINDER_SOUND=/path/to/sound.wav` (or `SHAMSITRAY_REMINDER_SOUND=none`).
+- **CLI Flags:**
+  - `shamsitray` — start normally (or bring up the calendar if already running)
+  - `shamsitray --show` — start in tray and immediately show the calendar popup
+  - `shamsitray --window` — force standalone window mode
+  - `shamsitray --self-check` — verify assets, fonts, and settings store headlessly
+  - `shamsitray --version` — print version
 
 ## 💡 Usage Tips
 
-- Single-click the tray icon to open the calendar popup.
-- Right-click the tray icon for quick actions: Date Converter, Date Distance, Event Manager, Holiday Viewer, Themes, Help, Exit, and app settings.
-- Hover over the tray icon for the details tooltip.
-- Hover over days with a holiday or event in the calendar popup to see details.
-- Right-click a date in the calendar popup to add, edit, or remove events, copy the date, or see its distance from today.
-- Right-click the month or year at the top of the calendar popup to use the "Go To Date" feature.
-- Left-click the results in the Date Converter and Date Distance windows to copy them.
-- Press F1 for the help page.
+- Single-click the tray icon (or re-run `shamsitray`) to open the calendar.
+- Right-click the tray icon (or click **منو** in window mode) for Date Converter, Date Distance, Event Manager, Holiday Viewer, Themes, Autostart, Always-on-Top, Reminder Sound, Help, and Exit.
+- Right-click any date cell to add/edit/remove events, copy the date, or see its distance from today.
+- Right-click the month/year header (or press `Ctrl+G`) to jump to any date.
+- Press `F1` anywhere for the built-in Persian manual.
 
-## 📝 Notes
-The concept of this app was inspired by the software [LeoMoon JalaliTray](https://leomoon.com/downloads/desktop-apps/leomoon-jalalitray/), but I found it lacking in features, so I kept adding more until I ended up with **ShamsiTray**. The calendar popup UI was inspired by [Widgetify](https://widgetify.ir/).
+## 📝 Credits
 
-## 🛠️ Contributing
-
-Bug reports, small fixes and suggestions are welcome.  
-Feel free to open an issue or submit a pull request.
+- Original Windows application: [**ShamsiTray/ShamsiTray**](https://github.com/ShamsiTray/ShamsiTray) (MIT License)
+- Originally inspired by [LeoMoon JalaliTray](https://leomoon.com/downloads/desktop-apps/leomoon-jalalitray/) and [Widgetify](https://widgetify.ir/).
 
 ## 📜 License
 
-This work is under an [MIT license](LICENSE)
+Released under the [MIT License](LICENSE).

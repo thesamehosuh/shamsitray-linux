@@ -12,7 +12,7 @@ as a build failure, so this module stays stdlib-only and the app re-exports
 the flavor constants from here instead of the other way around.
 """
 from pathlib import Path, PurePosixPath
-import ctypes
+import fcntl
 import hashlib
 import json
 import logging
@@ -38,7 +38,8 @@ PORTABLE_DATA_DIR_NAME = "Data"
 
 # The app executable every bundle must carry (its version resource is the
 # postcondition the updater verifies before launching the swapped-in tree).
-APP_EXE_NAME = "ShamsiTray.exe"
+APP_EXE_NAME = "ShamsiTray"
+VERSION_FILE_NAME = "version.txt"
 
 # The manifest rides every portable bundle: every file the packager shipped,
 # one full relative path per line. It is written read-only and is never
@@ -230,15 +231,10 @@ class AutostartBusyError(RuntimeError):
 
 
 def _try_os_lock(fd: int) -> bool:
-    """Take an exclusive non-blocking byte-range lock, or report it busy."""
+    """Take an exclusive non-blocking POSIX flock, or report it busy."""
     try:
         os.lseek(fd, 0, os.SEEK_SET)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return True
     except OSError:
         return False
@@ -247,12 +243,7 @@ def _try_os_lock(fd: int) -> bool:
 def _release_os_lock(fd: int) -> None:
     try:
         os.lseek(fd, 0, os.SEEK_SET)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        fcntl.flock(fd, fcntl.LOCK_UN)
     except OSError:
         pass
 
@@ -286,7 +277,7 @@ TEMP_COPY_STEM = "ShamsiTrayPendingUpdater"
 def updater_copy_path(app_dir) -> Path:
     """The one deterministic staged updater copy for `app_dir`."""
     digest = app_identity_digest(app_dir)
-    return shared_temp_dir() / f"{TEMP_COPY_STEM}-{digest}.exe"
+    return shared_temp_dir() / f"{TEMP_COPY_STEM}-{digest}"
 
 
 @contextmanager
@@ -332,82 +323,31 @@ AUTOSTART_LOCK_WAIT_S = 2.0
 _AUTOSTART_LOCK_POLL_S = 0.02
 
 
-def _local_appdata_temp() -> Path:
-    """The per-user LocalAppData Temp known folder; raises OSError."""
-    if os.name != "nt":
-        return Path(tempfile.gettempdir())
-    buf = ctypes.create_unicode_buffer(32768)
-    hr = ctypes.windll.shell32.SHGetFolderPathW(
-        None, 0x001C, None, 0, buf)
-    if hr != 0 or not buf.value:
-        code = hr & 0xFFFFFFFF
-        raise OSError(
-            f"could not resolve LocalAppData (0x{code:08x})")
-    return Path(buf.value) / "Temp"
-
-
-def _profile_dir() -> Path:
-    """The user profile known folder, resolved through the shell; raises
-    OSError.
-
-    Never the process environment: two launches of the same user can carry
-    different LOCALAPPDATA or USERPROFILE values, and a fallback read from
-    either would split the instance lock and the updater's readiness files
-    into different namespaces. The shell API answers per user, so every
-    process agrees.
-    """
-    if os.name != "nt":
-        return Path(tempfile.gettempdir())
-    buf = ctypes.create_unicode_buffer(32768)
-    hr = ctypes.windll.shell32.SHGetFolderPathW(
-        None, 0x0028, None, 0, buf)
-    if hr != 0 or not buf.value:
-        code = hr & 0xFFFFFFFF
-        raise OSError(
-            f"could not resolve the user profile (0x{code:08x})")
-    return Path(buf.value)
-
-
-def _fallback_temp_dir() -> Path:
-    """A deterministic per-user temp folder when the shell known folder is
-    unavailable.
-
-    Never the process TMP/TEMP/TMPDIR override, and never a process
-    environment value such as LOCALAPPDATA or USERPROFILE either: every
-    launch for this user must resolve one folder for the instance lock,
-    updater lock, record containment and readiness files, so a boot cannot
-    look elsewhere and mistake a live updater's signals for foreign ones.
-    The profile folder comes from the shell, which is per user and identical
-    for every process. If it cannot be resolved, the operation that needs it
-    fails and refuses; it is never silently moved to a per-launch directory.
-    """
-    if os.name != "nt":
-        return Path(tempfile.gettempdir())
-    return _profile_dir() / "AppData" / "Local" / "Temp"
+def _linux_runtime_temp() -> Path:
+    """Per-user shared temp directory on Linux (XDG_RUNTIME_DIR or /tmp/shamsitray-<uid>)."""
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg_runtime:
+        candidate = Path(xdg_runtime) / "shamsitray"
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            if os.access(candidate, os.W_OK):
+                return candidate
+        except OSError:
+            pass
+    uid = getattr(os, "getuid", lambda: 0)()
+    fallback = Path(tempfile.gettempdir()) / f"shamsitray-{uid}"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
 
 
 def shared_temp_dir() -> Path:
-    """The temp folder every process of this user resolves identically.
-
-    Process TMP/TEMP/TMPDIR overrides are per-launch: a boot, the updater
-    and a second copy could otherwise look in different folders for the same
-    instance lock, updater lock, record-named copy or readiness file. The
-    LocalAppData known folder is the same for every process of the user; when
-    it cannot be resolved or its Temp folder is absent, a deterministic
-    per-user fallback is used instead of the process temp dir.
-    """
-    try:
-        known = _local_appdata_temp()
-    except (OSError, AttributeError):
-        known = None
-    if known is not None and known.is_dir():
-        return known
-    return _fallback_temp_dir()
+    """The temp folder every process of this user resolves identically."""
+    return _linux_runtime_temp()
 
 
 def _autostart_lock_dir() -> Path:
     """The per-user lock directory shared by every copy on the host."""
-    return _local_appdata_temp()
+    return shared_temp_dir()
 
 
 def autostart_lock_path(value_name: str) -> Path:
@@ -745,50 +685,30 @@ def version_fits_file_resource(normalized: Optional[str]) -> bool:
         return False
 
 
-_VERSION_DLL: Optional[ctypes.WinDLL] = None
-try:  # non-Windows / stripped-down pythons never load it; callers see only None
-    _VERSION_DLL = ctypes.WinDLL("version")
-except (AttributeError, OSError):
-    pass
-
-
 def read_file_version(path: os.PathLike) -> Optional[Tuple[int, int, int, int]]:
-    """The (major, minor, build, revision) product version of a PE file.
+    """The (major, minor, build, revision) version of a Linux bundle binary.
 
-    Plain ctypes over Version.dll (the updater bundles no pywin32). None on
-    any failure: no resource, unreadable file, or a fixed-info signature
-    that does not match - the caller treats None as "version unknown".
+    Reads the sibling ``version.txt`` file beside ``path`` (or ``path`` itself
+    when pointing directly at a version file). Returns None on any failure.
     """
-    if _VERSION_DLL is None:
+    p = Path(os.fspath(path))
+    version_file = p if p.name == VERSION_FILE_NAME else p.parent / VERSION_FILE_NAME
+    try:
+        raw = version_file.read_text(encoding="utf-8").strip()
+    except OSError:
         return None
-    path_str = os.fspath(path)
-    size = _VERSION_DLL.GetFileVersionInfoSizeW(path_str, None)
-    if not size:
+    normalized = normalize_version(raw)
+    if not normalized:
         return None
-    data = ctypes.create_string_buffer(size)
-    if not _VERSION_DLL.GetFileVersionInfoW(path_str, 0, size, data):
+    parts = [int(x) for x in normalized.split(".")]
+    if len(parts) != 4:
         return None
-    handle = ctypes.c_void_p()
-    length = ctypes.c_uint()
-    if not _VERSION_DLL.VerQueryValueW(data, "\\", ctypes.byref(handle), ctypes.byref(length)):
-        return None
-    # VS_FIXEDFILEINFO: dwSignature, dwStrucVersion, dwFileVersionMS/LS,
-    # dwProductVersionMS/LS - each version DWORD packs (major, minor) or
-    # (build, revision) as its high/low 16 bits.
-    words = ctypes.cast(handle, ctypes.POINTER(ctypes.c_uint * 6)).contents
-    if words[0] != 0xFEEF04BD:
-        return None
-    return (words[2] >> 16, words[2] & 0xFFFF, words[3] >> 16, words[3] & 0xFFFF)
+    return (parts[0], parts[1], parts[2], parts[3])
 
 
 # --- digest verification -----------------------------------------------------
 
-# The updater exe every portable bundle carries; the app (core/portable_update)
-# stages its temp copy from that tree file. Rides the leaf like APP_EXE_NAME.
-# Deliberately bare and unbranded: it ships in the user's own folder beside the
-# app exe, where a second product-badged exe (same logo, same name shape) read
-# as a second app - and nobody ever starts this one by hand.
-UPDATER_EXE_NAME = "updater.exe"
+UPDATER_EXE_NAME = "updater"
 
 # The pending-update record schema both sides write and read: protocol,
 # staging state, the target release version, the zip + its sha256, the EXACT
@@ -1010,18 +930,11 @@ def _contained_temp_copy(record: object, app_dir: Path) -> Optional[Path]:
 
 
 def temp_roots() -> tuple:
-    """Every directory Windows may hand out as temp, resolved and de-duped.
-
-    ``gettempdir()`` answers this process's TEMP, but the shell and Explorer
-    do not have to agree with it: a copy launched from inside a zip lands in
-    ``%LOCALAPPDATA%\\Temp`` whatever TMP says. Both are asked, and the
-    comparison keys on the resolved spelling because a TEMP env can carry an
-    8.3 form (..\\RAYLAP~1\\..\\Temp) or a symlink.
-    """
+    """Every directory Linux may hand out as temp, resolved and de-duped."""
     candidates = [tempfile.gettempdir()]
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        candidates.append(os.path.join(local_app_data, "Temp"))
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg_runtime:
+        candidates.append(xdg_runtime)
     roots = []
     seen = set()
     for raw in candidates:
@@ -1029,7 +942,7 @@ def temp_roots() -> tuple:
             resolved = Path(raw).resolve()
         except (OSError, ValueError):
             continue
-        key = os.path.normcase(str(resolved))
+        key = str(resolved)
         if key in seen:
             continue
         seen.add(key)
@@ -1828,7 +1741,7 @@ def _remove_retired_backup(backup: Path) -> bool:
         marker.unlink()
     except OSError:
         try:
-            os.chmod(marker, stat.S_IWRITE)
+            os.chmod(marker, stat.S_IRWXU)
             marker.unlink()
         except OSError:
             return False
@@ -1850,7 +1763,7 @@ def _unlink_quiet(path: Path) -> bool:
         return True
     except OSError:
         try:
-            os.chmod(path, stat.S_IWRITE)
+            os.chmod(path, stat.S_IRWXU)
             path.unlink()
             return True
         except OSError:
@@ -1863,7 +1776,7 @@ def _rmtree_quiet(path: Path) -> bool:
 
     def force(func, target, _exc):
         try:
-            os.chmod(target, stat.S_IWRITE)
+            os.chmod(target, stat.S_IRWXU)
             func(target)
         except OSError:
             failed.append(target)
@@ -1898,26 +1811,12 @@ def sanitized_launch_env() -> dict:
     return env
 
 
-# The app exe a launcher starts must outlive its launcher and must not hold
-# its console (a windowed tray app has none) or its process group -
-# detachment is exactly what both flags are for (core/portable_update launches
-# the updater copy with the same pair).
-_LAUNCH_CREATIONFLAGS = (subprocess.DETACHED_PROCESS
-                         | subprocess.CREATE_NEW_PROCESS_GROUP)
-
-
 def relaunch_app(app_dir) -> subprocess.Popen:
-    """Start the app exe in `app_dir`, detached and env-sanitized.
-
-    The one process a boot spawns: the handoff's updated tree (main.py
-    spawns it and exits). `app_dir` is passed in by the caller - the heal's
-    argument, which is the pre-swap location the boot was launched from,
-    not the running image's own path.
-    """
+    """Start the app binary in `app_dir`, detached and env-sanitized."""
     app_dir = Path(app_dir)
     return subprocess.Popen([str(app_dir / APP_EXE_NAME)], cwd=str(app_dir),
                             env=sanitized_launch_env(), close_fds=True,
-                            creationflags=_LAUNCH_CREATIONFLAGS)
+                            start_new_session=True)
 
 
 def sha256_file(path: os.PathLike) -> Optional[str]:

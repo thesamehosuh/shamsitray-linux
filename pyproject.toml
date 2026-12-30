@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shamsitray-linux"
+version = "1.5.0"
+description = "A lightweight Persian (Jalali/Shamsi) system tray calendar for Linux (Wayland & X11)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+keywords = ["persian", "jalali", "shamsi", "calendar", "linux", "tray", "pyside6", "qt6"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Office/Business :: Scheduling",
+]
+dependencies = [
+    "pyside6-essentials>=6.7.0",
+    "jdatetime>=5.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2",
+    "pytest-qt>=4.5",
+    "ruff>=0.17",
+]
+
+[project.urls]
+Homepage = "https://github.com/thesamehosuh/shamsitray-linux"
+Repository = "https://github.com/thesamehosuh/shamsitray-linux"
+Issues = "https://github.com/thesamehosuh/shamsitray-linux/issues"
+"Windows Version (Upstream)" = "https://github.com/ShamsiTray/ShamsiTray"
+
+[project.scripts]
+shamsitray = "run:main"

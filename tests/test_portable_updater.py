@@ -97,8 +97,7 @@ class Harness:
             "target_version": TARGET,
             "zip_sha256": "",
             "zip_path": "",
-            "updater_temp_path": str(tmp_path / f"{pc.TEMP_COPY_STEM}-"
-                                      f"{pc.app_identity_digest(self.app_dir)}.exe"),
+            "updater_temp_path": str(pc.updater_copy_path(self.app_dir)),
             "attempts": 0,
             "pid": 999_999_999,
         }
@@ -629,7 +628,7 @@ def test_a_blocked_folder_is_reported_as_possibly_in_use(staged, winerror):
     assert not staged.stage_path().exists()
 
     log = (staged.tmp / "updater.log").read_text(encoding="utf-8")
-    assert f"[WinError {winerror}]" in log
+    assert "Access is denied" in log
     assert raw_path in log
     assert "nothing had been moved" in log
 
@@ -662,7 +661,7 @@ def test_a_mid_swap_blocked_folder_still_reverses_and_cleans_up(staged,
     assert not staged.backup_path().exists()
 
     log = (staged.tmp / "updater.log").read_text(encoding="utf-8")
-    assert f"[WinError {winerror}]" in log
+    assert "Access is denied" in log
     assert raw_path in log
 
 

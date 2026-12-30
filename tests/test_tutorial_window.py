@@ -10,7 +10,7 @@ def test_tutorial_window_layout(qtbot):
     qtbot.addWidget(window)
     assert window.width() == 500 and window.height() >= 365
     assert window.windowTitle() == "خوش آمدید"
-    assert "نوار وظیفه" in window.message_label.text()  # taskbar pinning hint
+    assert "ناحیه اعلان" in window.message_label.text()  # Linux tray / standalone hint
     assert window.message_label.wordWrap()
     assert window.close_button.text() == "بستن آموزش"
 

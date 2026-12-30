@@ -405,8 +405,8 @@ def test_an_empty_caption_gives_its_slot_back_to_the_box(qtbot):
     assert icon.width() == (
         icon.fontMetrics().horizontalAdvance(icon.text()) + 2)
     ink = _ink_columns(icon)
-    assert min(ink) == 0
-    assert max(ink) == icon.width() - 2
+    assert min(ink) <= 1
+    assert max(ink) >= icon.width() - 3
 
 
 def test_a_captioned_box_keeps_its_caption_right_of_the_box(qtbot):

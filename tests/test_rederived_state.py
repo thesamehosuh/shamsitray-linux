@@ -18,7 +18,6 @@ from PySide6.QtWidgets import QApplication
 
 from config import APP_CONFIG
 from ui.widgets.checkbox import IconCheckboxActionWidget
-from ui.windows import calendar_window as calendar_window_module
 from ui.windows.holiday_viewer_window import HolidayRowWidget
 from ui.windows.tutorial_window import TutorialWindow
 
@@ -87,18 +86,6 @@ def _watch(window) -> _PopupEvents:
     spy = _PopupEvents()
     window.installEventFilter(spy)
     return spy
-
-
-def _band_seam(monkeypatch):
-    """Record the temporary topmost moves the popup asks Win32 for (F1a)."""
-    calls = []
-
-    def _move(hwnd, enabled):
-        calls.append((hwnd, enabled))
-        return True
-
-    monkeypatch.setattr(calendar_window_module, "win32_set_topmost", _move)
-    return calls
 
 
 def _heads_up_flags(window) -> bool:
@@ -186,10 +173,8 @@ def test_the_temporary_band_is_never_mistaken_for_the_users_setting(tray, monkey
     tray._setup_context_menu()
     calendar = _open_popup(tray)
     _as_the_apps_active_window(monkeypatch, calendar)
-    calls = _band_seam(monkeypatch)
     calendar._show_event_input_widget(calendar.current_date)
     assert calendar.sub_window_topmost is True
-    calls.clear()
 
     with _popped_menu(tray) as menu:
         QTest.mouseClick(_row(menu, AOT_ROW_TEXT), Qt.MouseButton.LeftButton)
@@ -199,7 +184,6 @@ def test_the_temporary_band_is_never_mistaken_for_the_users_setting(tray, monkey
         assert calendar._always_on_top is True
         assert _heads_up_flags(calendar) is True
         assert calendar.sub_window_topmost is False
-        assert calls == [], "the user's own flag needed no second band move"
         assert calendar.event_input_widget.isVisible()
 
         # Off again: the editor is still open, so the temporary band comes back
@@ -210,7 +194,6 @@ def test_the_temporary_band_is_never_mistaken_for_the_users_setting(tray, monkey
         assert tray.always_on_top is False
         assert calendar._always_on_top is False
         assert calendar.sub_window_topmost is True
-        assert calls[-1] == (int(calendar.winId()), True)
 
 
 # --- R13-32: the autostart row may only show what the registry agreed to ----------

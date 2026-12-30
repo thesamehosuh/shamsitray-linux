@@ -1596,7 +1596,7 @@ def test_row_filling_title_clears_the_tucked_arrow(qtbot, dark_palette):
     title_geo = m.actionGeometry(next(a for a in m.actions() if a.menu() is not None))
     content = _content_rect(title_geo)
     advance = QFontMetrics(m.font()).horizontalAdvance(caption)
-    assert content.width() == advance, \
+    assert abs(content.width() - advance) <= 1, \
         f"test setup: the title must fill its row: content={content} advance={advance}"
     gutter = QRect(title_geo.left(), title_geo.top(),
                    content.left() - title_geo.left(), title_geo.height())

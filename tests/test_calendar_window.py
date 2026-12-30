@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QApplication
 
 from config import APP_CONFIG, Config
 from ui.windows import base_window as base_window_module
-from ui.windows import calendar_window as calendar_window_module
 from ui.windows.calendar_window import (EVENT_EDITOR_DRAFT_TTL_MS, DayStyle,
                                         PersianCalendarWidget)
 from ui.widgets import confirm_dialog as confirm_dialog_module
@@ -1749,18 +1748,6 @@ def test_the_pinned_calendar_never_dismisses_on_focus_loss(calendar, monkeypatch
 # --- the popup keeps its band while a sub-window is open (F1a) -------------------------
 
 
-def _band_seam(monkeypatch):
-    """Record the band moves the popup asks Win32 for."""
-    calls = []
-
-    def _move(hwnd, enabled):
-        calls.append((hwnd, enabled))
-        return True
-
-    monkeypatch.setattr(calendar_window_module, "win32_set_topmost", _move)
-    return calls
-
-
 def _live_band(window) -> bool:
     """The band the live native window is in (the widget's flag record goes
     stale after a live move - the window is never re-created)."""
@@ -1771,62 +1758,45 @@ def _live_band(window) -> bool:
 
 def test_an_unpinned_popup_holds_the_band_while_its_editor_is_open(
         calendar, monkeypatch):
-    """F1a: with always-on-top off the popup is a flyout, so another window
-    covered it and the user - thinking it had closed - clicked the tray and lost
-    the half-written event. An open sub-window keeps the popup in the band."""
-    calls = _band_seam(monkeypatch)
+    """F1a: an open sub-window keeps the unpinned popup in the topmost band."""
     _unpinned(calendar)
-    calls.clear()
 
     calendar._show_event_input_widget(calendar.current_date)
     assert calendar.sub_window_topmost is True
-    assert calls == [(int(calendar.winId()), True)]
+    assert _live_band(calendar) is True
 
     calendar._handle_event_canceled()
     assert calendar.sub_window_topmost is False
-    assert calls[-1] == (int(calendar.winId()), False)
     # The band is the popup's, never the user's setting.
     assert calendar._always_on_top is False
     assert _live_band(calendar) is False
 
 
 def test_the_band_is_released_only_with_the_last_sub_window(calendar, monkeypatch):
-    """A second surface opening over the first must not re-ask, and closing it
-    must not hand the band away while the editor still needs it."""
-    calls = _band_seam(monkeypatch)
+    """Closing a second surface must not release the band while the editor stays open."""
     _unpinned(calendar)
-    calls.clear()
 
     calendar._show_event_input_widget(calendar.current_date)
     calendar._present_notice("فاصله تا امروز")
-    assert [enabled for _, enabled in calls] == [True]
+    assert calendar.sub_window_topmost is True
 
     calendar._dismiss_active_overlay()
     assert calendar.sub_window_topmost is True
-    assert [enabled for _, enabled in calls] == [True]
 
     calendar._handle_event_canceled()
-    assert [enabled for _, enabled in calls] == [True, False]
+    assert calendar.sub_window_topmost is False
 
 
 def test_dismissing_the_last_overlay_releases_the_band(calendar, monkeypatch):
-    """The teardown re-derives the band after clearing the active overlay, so
-    an already-hidden overlay that fires no Hide event cannot leave the band
-    applied."""
-    calls = _band_seam(monkeypatch)
     _unpinned(calendar)
-    calls.clear()
     calendar._present_notice("فاصله تا امروز")
     assert calendar.sub_window_topmost is True
     calendar._dismiss_active_overlay()
     assert calendar.sub_window_topmost is False
-    assert [enabled for _, enabled in calls] == [True, False]
 
 
 def test_the_go_to_date_window_claims_and_releases_the_band(calendar, monkeypatch):
-    calls = _band_seam(monkeypatch)
     _unpinned(calendar)
-    calls.clear()
 
     calendar._open_go_to_date_window()
     assert calendar.go_to_window is not None
@@ -1835,53 +1805,37 @@ def test_the_go_to_date_window_claims_and_releases_the_band(calendar, monkeypatc
     calendar.go_to_window.close()
     QTest.qWait(20)
     assert calendar.sub_window_topmost is False
-    assert [enabled for _, enabled in calls] == [True, False]
 
 
 def test_a_pinned_popup_never_asks_for_its_own_band(calendar, monkeypatch):
-    """Pinned, Qt's own flag is the band; the temporary claim must not fight it."""
-    calls = _band_seam(monkeypatch)
+    """Pinned, Qt's own flag is the band; the temporary claim stays False."""
     calendar.set_always_on_top(True)
     calendar.show()
-    calls.clear()
 
     calendar._show_event_input_widget(calendar.current_date)
     calendar._present_notice("فاصله تا امروز")
     assert calendar.sub_window_topmost is False
-    assert calls == []
 
 
 def test_pinning_drops_the_temporary_claim_without_taking_the_band_away(
         calendar, monkeypatch):
-    """Turning the setting on while a sub-window is open leaves the band to
-    Qt's flag: no second move, and the claim is forgotten."""
-    calls = _band_seam(monkeypatch)
     _unpinned(calendar)
     calendar._show_event_input_widget(calendar.current_date)
-    calls.clear()
 
     calendar.set_always_on_top(True)
 
-    assert calls == []
     assert calendar.sub_window_topmost is False
-    # The band is read off the live window, not the widget's flag record: the
-    # window was never re-created, so its record is the stale one (R13-05).
     assert _live_band(calendar) is True
     assert calendar.isVisible()
 
 
 def test_hiding_the_popup_takes_the_temporary_band_back(calendar, monkeypatch):
-    """A hidden popup must not keep the band: the next open would be topmost
-    even though the user's setting says otherwise."""
-    calls = _band_seam(monkeypatch)
     _unpinned(calendar)
     calendar._show_event_input_widget(calendar.current_date)
-    calls.clear()
 
     calendar.hide()
 
     assert calendar.sub_window_topmost is False
-    assert [enabled for _, enabled in calls] == [False]
 
 
 # --- the editor's unsaved input outlives the popup (F1b) -------------------------------

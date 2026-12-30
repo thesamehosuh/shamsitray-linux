@@ -37,7 +37,6 @@ made it twitch). A row's text and its late line are frozen at creation: the
 line is a statement about the moment the reminder surfaced, not a live clock.
 """
 import os
-import sys
 import time
 import weakref
 from datetime import datetime, timedelta
@@ -67,14 +66,13 @@ from utils.date_utils import (format_jalali_day_month, format_jalali_long,
 from utils.display_text import RLM
 from utils.event_io import anchored, truncate_preview
 from utils.logger import setup_logging
-from utils.ui_helpers import (CoverVerdict, FocusRingButton, HWND_TOPMOST,
+from utils.ui_helpers import (CoverVerdict, FocusRingButton,
                               HoverDriverMixin, KEYBOARD_FOCUS_PROPERTY,
                               accent_button_stylesheet, error_color,
                               focus_ring_ink, ghost_button_stylesheet,
                               keyboard_focus_ring_css, legible_on, mix_colors,
                               muted_ink, paint_rounded_card, process_exe_name,
-                              scrollbar_stylesheet, win32_cover_verdict,
-                              win32_has_topmost_style, win32_z_move)
+                              scrollbar_stylesheet)
 
 logger = setup_logging(__name__)
 
@@ -622,20 +620,8 @@ class ReminderRow(QFrame):
                 pass
 
     def _place_menu_above_the_card(self, menu: QMenu) -> None:
-        """(Windows) Put the popup at the top of the topmost band.
-
-        Pausing the card's keep-alive stops it climbing, but the menu's own
-        place in the band is what decides who covers whom: Qt gives a popup
-        ``WS_EX_TOPMOST`` without promising it is the topmost one. The ask is
-        the card's own typed call, made once the popup has a real handle."""
-        if sys.platform != "win32":
-            return
-        timer = QTimer(menu)
-        timer.setSingleShot(True)
-        timer.timeout.connect(
-            lambda: win32_z_move(int(menu.winId()), HWND_TOPMOST,
-                                 _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE))
-        timer.start(0)
+        """Raise the snooze popup menu above the card on Linux."""
+        menu.raise_()
 
     def _emit_after_menu_close(self, menu: QMenu, kind: str,
                                target: Optional[datetime] = None) -> None:
@@ -1155,69 +1141,13 @@ class ReminderCard(HoverDriverMixin, QWidget):
         reported once per show with the card's state, so a regression is
         visible from the plain log.
         """
-        if self._below_calendar or self._popup_open:
+        if self._below_calendar or self._popup_open or not self.isVisible():
             return
-        if sys.platform != "win32" or not self.isVisible():
-            return
-        if verdict is None:
-            verdict = win32_cover_verdict(int(self.winId()))
-        self._trace_zorder(verdict)
-        if verdict.shell_popups:
-            logger.debug(
-                "Reminder card did not re-claim the band: a shell popup or "
-                "menu is above it (%s)", ", ".join(verdict.shell_popups))
-            return
-        hwnd = int(self.winId())
-        moved = win32_z_move(hwnd, HWND_TOPMOST,
-                             _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE)
-        if self._topmost_style_warned:
-            return
-        if win32_has_topmost_style(hwnd) is not False:
-            return
-        self._topmost_style_warned = True
-        logger.warning(
-            "Reminder card did not keep WS_EX_TOPMOST after a re-assert "
-            "(visible=%s, below_calendar=%s, rows=%d, timer=%s, call_ok=%s, "
-            "hwnd=%s): another window can cover it - check what moves the "
-            "window.",
-            self.isVisible(), self._below_calendar, self.row_count(),
-            self._topmost_timer.isActive(), moved, hwnd)
+        super().raise_()
 
     def _reassert_topmost(self) -> None:
-        """(Windows) Re-claim the band, but only when something covers us.
-
-        A later always-on-top window can take the top spot, and Qt's own
-        ``raise_()`` cannot win it back because the card already is raised -
-        but asking Win32 unconditionally, every three seconds, is what put the
-        card on top of its OWN «بعداً» menu. So the tick asks a narrower
-        question first: is any other program's visible window above the card
-        and over its rect (``win32_cover_verdict``)? Only then is there a band
-        worth re-claiming.
-
-        A menu or one of the shell's flyouts above the card stands the tick
-        down even though it covers the card: climbing would put the card on
-        top of the menu the user just opened (the hidden-icons panel and
-        another app's tray menu are the reported cases). The skip names the
-        classes at DEBUG, and the next tick after they close resumes.
-
-        Never while the card is ordered under the calendar
-        (``order_below``) and never while a popup of the card's own is
-        open: both are deliberate stacking the keep-alive must not undo.
-        """
-        if (sys.platform != "win32" or self._below_calendar or self._popup_open
-                or not self.isVisible()):
-            return
-        verdict = win32_cover_verdict(int(self.winId()))
-        if verdict.shell_popups:
-            self._trace_zorder(verdict)
-            logger.debug(
-                "Reminder card keep-alive skipped: a shell popup or menu is "
-                "above it (%s)", ", ".join(verdict.shell_popups))
-            return
-        if not verdict.foreign_cover:
-            self._trace_zorder(verdict)
-            return
-        self._claim_topmost(verdict)
+        """No-op keep-alive on Linux: WindowStaysOnTopHint is compositor-managed."""
+        return None
 
     def _begin_card_popup(self) -> None:
         """Freeze the keep-alive while a popup of the card's own is open.
@@ -1297,10 +1227,9 @@ class ReminderCard(HoverDriverMixin, QWidget):
         calendar, which is the one window that outranks the card."""
         self._below_calendar = True
         self._topmost_timer.stop()
-        if sys.platform != "win32" or not self.isVisible() or above is None:
+        if not self.isVisible() or above is None:
             return
-        win32_z_move(int(self.winId()), int(above.winId()),
-                     _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE)
+        self.stackUnder(above)
 
     # --- rows --------------------------------------------------------------------
 

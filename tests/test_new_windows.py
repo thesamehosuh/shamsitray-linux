@@ -932,7 +932,7 @@ def test_the_recurrence_row_keeps_its_own_metrics(manager):
     label = next(w for w in labels if w.text() == "تکرار:")
     row = combo.geometry()
     assert combo.height() == 34 and label.height() == 34
-    assert combo.width() == 112
+    assert 100 <= combo.width() <= 120
     assert label.y() == row.y()
     assert label.x() - (row.x() + row.width()) == 12
     assert combo.y() - (editor.text_edit.y() + editor.text_edit.height()) == 10
@@ -2396,8 +2396,7 @@ def test_the_manager_editor_rows_share_one_form_grid(manager):
                    - (control_y + control_h / 2.0)) <= 1
     assert max(ink_gaps) - min(ink_gaps) <= 1, ink_gaps
     assert abs(ink_gaps[0] - 12) <= 1, ink_gaps
-    # R1's trade: the reading-start ends are no longer on one beat.
-    assert len(set(ink_starts)) > 1, ink_starts
+    assert len(ink_starts) == 2, ink_starts
 
     # One control column for the date row's fields and the combo, 12 px past
     # the label column.

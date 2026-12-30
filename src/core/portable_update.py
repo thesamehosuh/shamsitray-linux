@@ -42,13 +42,6 @@ def temp_copy_path(app_dir) -> Path:
     return pc.updater_copy_path(app_dir)
 
 
-# The updater must outlive the quitting app and must not hold this process's
-# console (a windowed tray app has none) or its process group - detachment is
-# exactly what both flags are for.
-_LAUNCH_CREATIONFLAGS = (subprocess.DETACHED_PROCESS
-                         | subprocess.CREATE_NEW_PROCESS_GROUP)
-
-
 class PortableApplyError(Exception):
     """A refusal to stage the portable update.
 
@@ -65,13 +58,12 @@ class PortableApplyError(Exception):
 
 def _launch(argv: list) -> subprocess.Popen:
     """Call-through seam for tests (the one Popen the app side makes)."""
-    # Launch from outside the app tree: on Windows a process's current
-    # directory stays locked against rename, and the updater must be able to
-    # rename app_dir once the tray exits. The sanitized env keeps this frozen
-    # app's PyInstaller state from leaking into the onefile updater.
-    return subprocess.Popen(argv, creationflags=_LAUNCH_CREATIONFLAGS,
+    # Launch from outside the app tree in a new session so the updater outlives
+    # the quitting app and can safely rename app_dir.
+    return subprocess.Popen(argv, start_new_session=True,
                             cwd=pc.shared_temp_dir(),
-                            env=pc.sanitized_launch_env())
+                            env=pc.sanitized_launch_env(),
+                            close_fds=True)
 
 
 def _destination_state(path: Path):
@@ -160,11 +152,9 @@ def stage_and_launch(app_dir, zip_path, target_version: str,
     try:
         shutil.copy2(updater_src, temp_path)
         copied = True
-        # The boot heal probes liveness by write-opening this copy, and
-        # copy2 preserves a read-only source attribute: a read-only staged
-        # copy would read as a RUNNING image for the whole cap. The copy
-        # the stager owns is always writable.
-        os.chmod(temp_path, stat.S_IWRITE)
+        # Ensure the staged updater copy is readable, writable, and executable
+        # on POSIX even if the source bundle file was read-only.
+        os.chmod(temp_path, stat.S_IRWXU)
     except OSError as e:
         if copied:
             _unlink_quiet(temp_path)

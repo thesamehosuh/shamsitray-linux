@@ -24,9 +24,7 @@ from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import QApplication, QWidget
 
 from config import APP_CONFIG
-from utils.ui_helpers import (FramelessDragMixin, HoverDriverMixin,
-                              win32_covered_by_foreign,
-                              win32_foreground_is_tray_flyout)
+from utils.ui_helpers import FramelessDragMixin, HoverDriverMixin
 
 
 # How long a recorded dismissal still counts as the press half of the tray
@@ -110,6 +108,7 @@ class BaseFramelessWindow(HoverDriverMixin, FramelessDragMixin, QWidget):
         # A dismissal caused by the hidden-icons flyout also counts as the tray:
         # the icon inside it cannot be reached any other way.
         self._outside_dismissed_through_flyout = False
+        self._standalone_mode = False
         if self.TASKBAR_ICON:
             self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
             if APP_CONFIG.ICON_PATH.exists():
@@ -117,6 +116,24 @@ class BaseFramelessWindow(HoverDriverMixin, FramelessDragMixin, QWidget):
         else:
             self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def set_standalone_mode(self, enabled: bool) -> None:
+        """Switch a popup window into a regular taskbar-managed desktop window
+        (used when no Linux system tray is available, e.g. vanilla GNOME)."""
+        self._standalone_mode = bool(enabled)
+        if self._standalone_mode:
+            flags = Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
+            if self._always_on_top:
+                flags |= Qt.WindowType.WindowStaysOnTopHint
+            self.setWindowFlags(flags)
+            if APP_CONFIG.ICON_PATH.exists():
+                self.setWindowIcon(QIcon(str(APP_CONFIG.ICON_PATH)))
+        else:
+            flags = (Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
+                     | Qt.WindowType.Tool)
+            if self._always_on_top:
+                flags |= Qt.WindowType.WindowStaysOnTopHint
+            self.setWindowFlags(flags)
 
     def chain_tab_order(self, *widgets: QWidget) -> None:
         for first, second in zip(widgets, widgets[1:]):
@@ -209,21 +226,13 @@ class BaseFramelessWindow(HoverDriverMixin, FramelessDragMixin, QWidget):
     def _dismisses_when_unpinned(self) -> bool:
         """Whether this window is currently an unpinned popup."""
         return (self.CLOSE_ON_OUTSIDE_CLICK_WHEN_UNPINNED
+                and not self._standalone_mode
                 and not self._always_on_top
                 and not self._outside_dismissal_suspended)
 
     def is_covered_by_another_program(self) -> bool:
-        """Whether another program's ordinary window sits above this one.
-
-        The tray click reads this to tell "the user asked me to close" from
-        "the popup is behind something and the user is looking for it". The
-        shell's own toolbar and tray flyouts never count: they are above a popup
-        opened from the tray as a matter of course, and reading them as a cover
-        turned the click into a raise of the very popup the user was closing.
-        Off Windows there is nothing to measure and the answer is False."""
-        if not self.isVisible():
-            return False
-        return win32_covered_by_foreign(int(self.winId()))
+        """Linux compositors do not expose foreign Z-order; always False."""
+        return False
 
     def bring_to_front(self) -> None:
         """Raise this window over whatever covers it, without touching geometry."""
@@ -295,14 +304,8 @@ class BaseFramelessWindow(HoverDriverMixin, FramelessDragMixin, QWidget):
         # reading, where the tray overlap is assumed (an invalid tray geometry
         # used to count as over-tray too).
         at_tray = probe() if probe is not None else True
-        # A tray icon in the overflow is reachable only through the hidden-icons
-        # flyout, and that press is what took activation. The cursor is over the
-        # flyout's chevron there, never over the icon, so without this the icon's
-        # own click read as "open the calendar again" and the popup could not be
-        # closed from the overflow at all.
-        through_flyout = (not at_tray) and win32_foreground_is_tray_flyout()
-        self._outside_dismissed_over_tray = at_tray or through_flyout
-        self._outside_dismissed_through_flyout = through_flyout
+        self._outside_dismissed_over_tray = at_tray
+        self._outside_dismissed_through_flyout = False
         self.hide()
 
     def consume_outside_click_dismissal(self, max_age_s: float = TRAY_CLICK_MARKER_MAX_AGE_S) -> bool:

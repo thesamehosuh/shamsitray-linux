@@ -5,13 +5,12 @@ UI Helper Functions
 This module contains utility functions related to creating or manipulating
 UI elements, such as dynamically drawing pixmaps or building shared stylesheets.
 """
-import ctypes
-import sys
 from dataclasses import dataclass
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics,
+                           QGuiApplication, QPainter, QPainterPath, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea,
                                QApplication, QComboBox,
                                QPushButton, QScrollArea, QStyle, QStyleOptionComboBox,
@@ -192,6 +191,14 @@ class FramelessDragMixin:
         strip = self.drag_strip_height if respect_strip else None
         if strip is not None and event.position().y() >= strip:
             return False
+        # Wayland compositors ignore client-driven window.move(); ask the
+        # compositor to start a native interactive move when running on Wayland.
+        if QGuiApplication.platformName().startswith("wayland"):
+            handle = self.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                self._drag_position = None
+                event.accept()
+                return True
         self._drag_position = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         event.accept()
         return True
@@ -294,452 +301,33 @@ class FramelessDragHandle(FramelessDragForwarder, QWidget):
     """
 
 
-# The virtual-key codes of the mouse buttons the hover driver cross-checks
-# against Windows (VK_LBUTTON, VK_RBUTTON, VK_MBUTTON). GetAsyncKeyState sets
-# the 0x8000 bit of its answer for every key that is physically down.
-_MOUSE_BUTTON_VKS = (0x01, 0x02, 0x04)
-
 # A corner of a window where nothing lives (an inert spot on the drag strip):
 # the target of the synthetic button releases and of the parked-cursor move.
 _INERT_FEED_POS = QPoint(2, 2)
 
 
-def _win32_capture_hwnd() -> int:
-    """(Windows) The window that currently holds the mouse capture, or 0.
-
-    Capture is thread-scoped, so this only answers for the GUI thread."""
-    user32 = ctypes.windll.user32
-    user32.GetCapture.restype = ctypes.c_void_p
-    return user32.GetCapture() or 0
-
-
-def _win32_release_capture() -> None:
-    """(Windows) Release the calling thread's mouse capture."""
-    ctypes.windll.user32.ReleaseCapture()
-
-
-# Win32's "top of the topmost band". A plain Python -1 crosses a bare ctypes
-# call as a 32-bit int and loses its sign extension on the way to the pointer
-# argument - see ``_typed_user32``.
-HWND_TOPMOST = -1
-# The other half of the band: "back among the ordinary windows".
-HWND_NOTOPMOST = -2
-_SWP_NOMOVE_NOSIZE_NOACTIVATE = 0x2 | 0x1 | 0x10
-_GWL_EXSTYLE = -20
-_WS_EX_TOPMOST = 0x00000008
-# GetWindow's "next window above this one in the Z order": the walk the
-# covered-verdict climbs.
-GW_HWNDPREV = 3
-# GetWindow's owner query: a popup menu or a shell flyout has one, an ordinary
-# application window does not.
-GW_OWNER = 4
-_WS_EX_TOOLWINDOW = 0x00000080
-_WS_EX_APPWINDOW = 0x00040000
-# DwmGetWindowAttribute's cloak flag: a suspended UWP app or a virtual
-# desktop's other windows keep a rect and stay "visible" to Win32, and only
-# the DWM knows they paint nothing.
-DWMWA_CLOAKED = 14
-
-# The notification area's overflow panel - the only way to reach a tray icon
-# that does not fit on the strip. It answers a second question besides the
-# keep-alive's: reaching such an icon means opening this panel first, and that
-# press takes the foreground before the icon's own click is delivered, so a
-# popup dismissed by it must read the reach as the tray rather than as another
-# program (``win32_foreground_is_tray_flyout``).
-TRAY_FLYOUT_CLASSES = (
-    "NotifyIconOverflowWindow",             # Windows 10's hidden-icons flyout
-    "TopLevelWindowForOverflowXamlIsland",  # Windows 11's hidden-icons flyout
-)
-_TRAY_FLYOUT_CLASSES_CASEFOLD = frozenset(
-    name.casefold() for name in TRAY_FLYOUT_CLASSES)
-
-# The topmost keep-alive must never climb over a menu or one of the shell's own
-# flyouts: they share the topmost band with the reminder card, and re-claiming
-# the band while one is up puts the card on top of the menu the user just
-# opened. The class names are Win32's stable identifiers. Probed on a Windows
-# 11 (24H2) desktop with the overflow flyout open: the hidden-icons panel is
-# "TopLevelWindowForOverflowXamlIsland" (titled "System tray overflow window.",
-# owned by explorer.exe), and the Quick Settings/calendar flyouts ride
-# "Xaml_WindowedPopupClass" (titled "PopupHost", owned by Shell_TrayWnd).
-SHELL_POPUP_CLASSES = (
-    *TRAY_FLYOUT_CLASSES,
-    "#32768",                               # every Win32 popup menu
-    "XamlExplorerHostIslandWindow",         # Windows 11's shell flyout host
-    "Xaml_WindowedPopupClass",              # Windows 11's shell popup host
-    "Windows.UI.Core.CoreWindow",           # UWP/shell flyouts
-    "Shell_TrayWnd",                        # the taskbar
-    "Shell_SecondaryTrayWnd",               # every secondary taskbar
-    "DV2ControlHost",                       # taskbar jump lists
-)
-_SHELL_POPUP_CLASSES_CASEFOLD = frozenset(
-    name.casefold() for name in SHELL_POPUP_CLASSES)
-
-
-class _WIN32_RECT(ctypes.Structure):
-    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-# The one typed user32 the Z movers share, built on first use. Declaring the
-# prototypes is not bookkeeping: without ``argtypes`` ctypes passes Python ints
-# as 32-bit C ints, so ``HWND_TOPMOST`` (-1) reaches the pointer argument as
-# 0x00000000FFFFFFFF instead of a window handle, ``SetWindowPos`` refuses it,
-# and the caller - which cannot see the error - believes the card was raised.
-# That silent refusal is how the reminder card lost its band for good after the
-# first sink. ``use_last_error`` makes a refusal nameable.
-_typed_user32_dll = None
-
-
-def _typed_user32():
-    """The typed user32 singleton (lazily loaded, signatures declared once)."""
-    global _typed_user32_dll
-    if _typed_user32_dll is None:
-        dll = ctypes.WinDLL("user32", use_last_error=True)
-        dll.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
-                                     ctypes.c_int, ctypes.c_int,
-                                     ctypes.c_int, ctypes.c_int,
-                                     ctypes.c_uint]
-        dll.SetWindowPos.restype = ctypes.c_bool
-        dll.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        dll.GetWindowLongW.restype = ctypes.c_long
-        dll.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-        dll.GetWindow.restype = ctypes.c_void_p
-        dll.IsWindowVisible.argtypes = [ctypes.c_void_p]
-        dll.IsWindowVisible.restype = ctypes.c_bool
-        dll.GetWindowThreadProcessId.argtypes = [
-            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-        dll.GetWindowThreadProcessId.restype = ctypes.c_ulong
-        dll.GetWindowRect.argtypes = [ctypes.c_void_p,
-                                      ctypes.POINTER(_WIN32_RECT)]
-        dll.GetWindowRect.restype = ctypes.c_bool
-        dll.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
-                                      ctypes.c_int]
-        dll.GetClassNameW.restype = ctypes.c_int
-        dll.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-        dll.FindWindowW.restype = ctypes.c_void_p
-        dll.GetForegroundWindow.argtypes = []
-        dll.GetForegroundWindow.restype = ctypes.c_void_p
-        _typed_user32_dll = dll
-    return _typed_user32_dll
-
-
-# The DWM query behind the cloak verdict: the one thing Win32's own
-# ``IsWindowVisible`` cannot answer. Loaded lazily and separately, because a
-# session without a compositor (or a very old Windows) has no dwmapi and the
-# walk must still run.
-_typed_dwmapi_dll = None
-
-
-def _typed_dwmapi():
-    """The typed dwmapi singleton (lazily loaded, signatures declared once)."""
-    global _typed_dwmapi_dll
-    if _typed_dwmapi_dll is None:
-        dll = ctypes.WinDLL("dwmapi", use_last_error=True)
-        dll.DwmGetWindowAttribute.argtypes = [
-            ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
-        dll.DwmGetWindowAttribute.restype = ctypes.c_long
-        _typed_dwmapi_dll = dll
-    return _typed_dwmapi_dll
-
-
-def win32_z_move(hwnd: int, insert_after: int, flags: int) -> bool:
-    """(Windows) One positionless Z move through the typed call.
-
-    Returns the call's own verdict; a refusal is a DEBUG line carrying
-    ``GetLastError``, never a raise - a card under something is still better
-    than a dialog."""
-    ok = bool(_typed_user32().SetWindowPos(hwnd, insert_after, 0, 0, 0, 0,
-                                           flags))
-    if not ok:
-        logger.debug(
-            "SetWindowPos(hwnd=%s, insert_after=%s, flags=%s) refused: "
-            "GetLastError=%s", hwnd, insert_after, flags,
-            ctypes.get_last_error())
-    return ok
-
-
-def win32_set_topmost(hwnd: int, enabled: bool) -> bool:
-    """(Windows) Put ``hwnd`` in the topmost band, or take it back out of it.
-
-    Positionless and activation-free like every Z move here: the window
-    neither moves, resizes nor takes focus, so a popup can claim the band while
-    the user is typing in it. Returns the call's verdict; off Windows there is
-    nothing to move and the answer is False."""
-    if sys.platform != "win32":
-        return False
-    return win32_z_move(hwnd, HWND_TOPMOST if enabled else HWND_NOTOPMOST,
-                        _SWP_NOMOVE_NOSIZE_NOACTIVATE)
-
-
-def win32_has_topmost_style(hwnd: int):
-    """(Windows) Whether the window still carries ``WS_EX_TOPMOST``.
-
-    ``None`` means the handle could not be read (a window Qt has not mapped
-    yet, or a platform without real HWNDs), which is not the same verdict as
-    "the style is missing": only a definite ``False`` may be reported as a
-    lost band."""
-    ctypes.set_last_error(0)
-    style = _typed_user32().GetWindowLongW(hwnd, _GWL_EXSTYLE)
-    if style == 0 and ctypes.get_last_error():
-        return None
-    return bool(style & _WS_EX_TOPMOST)
-
-
-def win32_window_is_cloaked(hwnd: int) -> bool:
-    """(Windows) Whether the DWM says the window paints nothing.
-
-    A suspended UWP app or another virtual desktop's window still answers
-    ``IsWindowVisible`` and still owns a rect, so a walk that only asked Win32
-    would believe it covers the card. A machine whose DWM refuses the query
-    (or has no dwmapi at all) answers "not cloaked" - the ordinary case."""
-    if sys.platform != "win32":
-        return False
-    try:
-        dwmapi = _typed_dwmapi()
-    except OSError:
-        return False
-    cloaked = ctypes.c_int(0)
-    result = dwmapi.DwmGetWindowAttribute(
-        hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
-    return result == 0 and cloaked.value != 0
-
-
-@dataclass(frozen=True)
-class AboveWindow:
-    """One top-level window above the card in the Z order.
-
-    The walk records every window above, visible or not: the keep-alive's
-    verdict needs the visible ones, and the opt-in trace needs the rest to
-    answer "what was actually above the card at that moment"."""
-    hwnd: int
-    class_name: str
-    pid: int
-    rect: tuple
-    visible: bool
-    cloaked: bool
-    foreground: bool
-    topmost: bool
-    tool_window: bool
-    has_owner: bool
-    app_window: bool
-
-
 @dataclass(frozen=True)
 class CoverVerdict:
-    """What the keep-alive sees above the card, and what it may do about it.
-
-    ``foreign_cover`` is the ordinary case the keep-alive exists for: another
-    program's window is over the card, so the band is worth re-claiming.
-    ``shell_popups`` names the menu/shell windows above and over it - while
-    any is up the card must stand down, because climbing would put it on top
-    of the menu the user just opened. ``above`` is the raw walk, kept for the
-    opt-in trace."""
+    """Window-stacking verdict kept as a lightweight pure-Python value type."""
     foreign_cover: bool = False
     shell_popups: tuple = ()
     above: tuple = ()
 
     @property
     def ordinary_cover(self) -> bool:
-        """Whether another program's ordinary window is above and over this one.
-
-        The shell's own surfaces are excluded, taskbar and tray flyouts first
-        of all: a popup opened from the tray has the toolbar and its flyouts
-        above it as a matter of course, so reading them as "another program
-        covers it" turned the tray click into a raise instead of the close the
-        user asked for."""
         return self.foreign_cover and not self.shell_popups
 
 
-def _rect_tuple(rect: "_WIN32_RECT") -> tuple:
-    return (rect.left, rect.top, rect.right, rect.bottom)
-
-
-def _rects_overlap_tuple(first: tuple, second: tuple) -> bool:
-    return (first[0] < second[2] and second[0] < first[2]
-            and first[1] < second[3] and second[1] < first[3])
-
-
-# The one typed kernel32 the trace's process names ride; the walk itself never
-# needs it, so it is loaded only when a trace line is formatted.
-_typed_kernel32_dll = None
-
-
-def _typed_kernel32():
-    """The typed kernel32 singleton (lazily loaded, signatures declared once)."""
-    global _typed_kernel32_dll
-    if _typed_kernel32_dll is None:
-        dll = ctypes.WinDLL("kernel32", use_last_error=True)
-        dll.OpenProcess.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
-        dll.OpenProcess.restype = ctypes.c_void_p
-        dll.QueryFullProcessImageNameW.argtypes = [
-            ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p,
-            ctypes.POINTER(ctypes.c_ulong)]
-        dll.QueryFullProcessImageNameW.restype = ctypes.c_bool
-        dll.CloseHandle.argtypes = [ctypes.c_void_p]
-        dll.CloseHandle.restype = ctypes.c_bool
-        _typed_kernel32_dll = dll
-    return _typed_kernel32_dll
-
-
 def process_exe_name(pid: int) -> str:
-    """Best-effort image name behind a pid (the trace's readability aid)."""
-    if sys.platform != "win32" or not pid:
-        return "?"
-    kernel32 = _typed_kernel32()
-    handle = kernel32.OpenProcess(0x1000, 0, pid)  # QUERY_LIMITED_INFORMATION
-    if not handle:
+    """Best-effort Linux process name via ``/proc/<pid>/comm``."""
+    if not pid:
         return "?"
     try:
-        buffer = ctypes.create_unicode_buffer(1024)
-        size = ctypes.c_ulong(1024)
-        if kernel32.QueryFullProcessImageNameW(
-                handle, 0, buffer, ctypes.byref(size)):
-            return buffer.value.rsplit("\\", 1)[-1]
+        with open(f"/proc/{int(pid)}/comm", "r", encoding="utf-8") as f:
+            name = f.read().strip()
+            return name or "?"
+    except OSError:
         return "?"
-    finally:
-        kernel32.CloseHandle(handle)
-
-
-def _shell_process_id():
-    """The pid of the process that owns the taskbar - the shell, by whatever
-    name. ``None`` when there is no taskbar to ask."""
-    if sys.platform != "win32":
-        return None
-    user32 = _typed_user32()
-    tray = user32.FindWindowW("Shell_TrayWnd", None)
-    if not tray:
-        return None
-    pid = ctypes.c_ulong()
-    user32.GetWindowThreadProcessId(tray, ctypes.byref(pid))
-    return pid.value or None
-
-
-def _window_info(hwnd: int, foreground) -> AboveWindow:
-    """Read one top-level window's Z-order-relevant facts."""
-    user32 = _typed_user32()
-    visible = bool(user32.IsWindowVisible(hwnd))
-    cloaked = win32_window_is_cloaked(hwnd) if visible else False
-    pid = ctypes.c_ulong()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    rect = _WIN32_RECT()
-    has_rect = bool(user32.GetWindowRect(hwnd, ctypes.byref(rect)))
-    class_buffer = ctypes.create_unicode_buffer(256)
-    user32.GetClassNameW(hwnd, class_buffer, 256)
-    style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
-    return AboveWindow(
-        hwnd=int(hwnd),
-        class_name=class_buffer.value,
-        pid=pid.value,
-        rect=_rect_tuple(rect) if has_rect else (0, 0, 0, 0),
-        visible=visible,
-        cloaked=cloaked,
-        foreground=hwnd == foreground,
-        topmost=bool(style & _WS_EX_TOPMOST),
-        tool_window=bool(style & _WS_EX_TOOLWINDOW),
-        has_owner=bool(user32.GetWindow(hwnd, GW_OWNER)),
-        app_window=bool(style & _WS_EX_APPWINDOW),
-    )
-
-
-def _windows_above(hwnd: int) -> tuple:
-    """Every top-level window above ``hwnd`` in the Z order, nearest first."""
-    user32 = _typed_user32()
-    foreground = user32.GetForegroundWindow()
-    windows = []
-    above = user32.GetWindow(hwnd, GW_HWNDPREV)
-    while above:
-        windows.append(_window_info(above, foreground))
-        above = user32.GetWindow(above, GW_HWNDPREV)
-    return tuple(windows)
-
-
-def win32_foreground_is_tray_flyout() -> bool:
-    """(Windows) Did the hidden-icons flyout just take the foreground?
-
-    A tray icon that does not fit on the strip can only be reached through that
-    flyout, and opening it takes the foreground before the icon's own click
-    arrives. A popup that dismissed itself on that press then read the icon's
-    click as "open again" - which is how the calendar became impossible to close
-    from the overflow. ``False`` off Windows or when nothing holds the
-    foreground."""
-    if sys.platform != "win32":
-        return False
-    user32 = _typed_user32()
-    foreground = user32.GetForegroundWindow()
-    if not foreground:
-        return False
-    class_name = _window_info(foreground, foreground).class_name
-    return class_name.casefold() in _TRAY_FLYOUT_CLASSES_CASEFOLD
-
-
-def _is_shell_popup(window: AboveWindow, shell_pid) -> bool:
-    """Whether ``window`` is a menu or a shell flyout the card must not cover."""
-    if window.class_name.casefold() in _SHELL_POPUP_CLASSES_CASEFOLD:
-        return True
-    if shell_pid is None or window.pid != shell_pid or not window.foreground:
-        return False
-    # A foreground window of the shell process is one of its flyouts unless it
-    # is an ordinary application window - File Explorer is explorer.exe too,
-    # and the card must still climb over one that covers it.
-    return not (window.app_window
-                or (not window.tool_window and not window.has_owner))
-
-
-def cover_verdict_from_windows(windows, card_rect: tuple, own_pid: int,
-                               shell_pid=None) -> CoverVerdict:
-    """Classify a Z-order walk above the card (pure; the Win32 walk feeds it).
-
-    Only a visible, non-cloaked window that overlaps the card counts. A shell
-    popup suppresses the keep-alive whatever else is above; an ordinary
-    foreign window is what earns a re-assert. ``shell_pid`` is the taskbar's
-    process, so the shell's own flyouts are recognised even under a class name
-    this build does not list."""
-    foreign_cover = False
-    shell_popups = []
-    for window in windows:
-        if not window.visible or window.cloaked:
-            continue
-        if not _rects_overlap_tuple(card_rect, window.rect):
-            continue
-        if window.pid != own_pid:
-            foreign_cover = True
-        if _is_shell_popup(window, shell_pid):
-            shell_popups.append(window.class_name)
-    return CoverVerdict(foreign_cover, tuple(shell_popups), tuple(windows))
-
-
-def win32_cover_verdict(hwnd: int) -> CoverVerdict:
-    """(Windows) The keep-alive's whole question: what is above the card?
-
-    ``CoverVerdict()`` (nothing above) for an unreadable handle or a platform
-    without real windows, which keeps a card Qt has not mapped yet from asking
-    for a band it cannot join."""
-    if sys.platform != "win32":
-        return CoverVerdict()
-    user32 = _typed_user32()
-    card = _WIN32_RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(card)):
-        return CoverVerdict()
-    own_pid = ctypes.windll.kernel32.GetCurrentProcessId()
-    return cover_verdict_from_windows(
-        _windows_above(hwnd), _rect_tuple(card), own_pid, _shell_process_id())
-
-
-def win32_covered_by_foreign(hwnd: int) -> bool:
-    """(Windows) Is another program's ordinary window above ``hwnd`` and over it?
-
-    The walk starts at the window directly above ``hwnd`` in the Z order and
-    climbs. A window counts only when it is visible, not DWM-cloaked, owned by
-    ANOTHER process, and its rect overlaps ``hwnd``'s. Our own windows never
-    count: the card's own «بعداً» menu is a popup of this process, and a
-    re-assert while it is open is exactly the bug this verdict exists to
-    prevent - the menu would end up beneath the card it belongs to. The
-    shell's own surfaces never count either (``CoverVerdict.ordinary_cover``):
-    the taskbar and its tray flyouts sit above a popup opened from the tray every
-    time, and the click that follows is the user closing it.
-
-    ``False`` for an unreadable handle, which keeps a card that Qt has not
-    mapped yet from asking for a band it cannot join."""
-    return win32_cover_verdict(hwnd).ordinary_cover
 
 
 class HoverDriverMixin:
@@ -881,19 +469,8 @@ class HoverDriverMixin:
         return False
 
     def _query_os_buttons(self) -> bool:
-        """OS-level truth about pressed mouse buttons.
-
-        Only Windows can answer honestly here - and only Windows suffers the
-        tray-click quirk. Elsewhere mirror Qt, which keeps the mismatch (and
-        with it the repair) unreachable but every tick healthy."""
-        if sys.platform != "win32":
-            return QApplication.mouseButtons() != Qt.MouseButton.NoButton
-        try:
-            get_state = ctypes.windll.user32.GetAsyncKeyState
-            return bool(any(get_state(vk) & 0x8000 for vk in _MOUSE_BUTTON_VKS))
-        except Exception as e:
-            logger.warning(f"Mouse-state probe failed; falling back to Qt's record: {e}")
-            return QApplication.mouseButtons() != Qt.MouseButton.NoButton
+        """Mirror Qt's tracked mouse-button state on Linux."""
+        return QApplication.mouseButtons() != Qt.MouseButton.NoButton
 
     def _reset_stale_qt_buttons(self) -> None:
         """Send Qt the releases it missed, at the window's inert corner.
@@ -934,23 +511,8 @@ class HoverDriverMixin:
             self._feeding = False
 
     def _release_stray_capture(self) -> None:
-        """Windows: drop the mouse capture THIS window still holds (e.g. from
-        the tray menu that just closed). Checked briefly after each open.
-
-        Scoped to the window's own handle: a capture another surface of this
-        process holds (an open menu's modal loop) is doing its job and must
-        survive this sweep."""
-        if sys.platform != "win32" or self._capture_checks >= self.HOVER_CAPTURE_TICKS:
-            return
-        if not self._shown_on_screen():
-            return  # the off-screen prewarm: no capture work, and no budget spent
-        self._capture_checks += 1
-        try:
-            held = _win32_capture_hwnd()
-            if held and held == int(self.winId()):
-                _win32_release_capture()
-        except Exception as e:
-            logger.warning(f"Capture check failed: {e}")
+        """No-op on Linux (Qt manages pointer grab natively on Wayland/X11)."""
+        return None
 
     def _shown_on_screen(self) -> bool:
         """Whether some screen's work area actually shows this window."""

@@ -217,7 +217,7 @@ def test_missing_app_exe_refuses_before_staging(tree, monkeypatch):
                         lambda argv: pytest.fail("must not launch"))
 
     with pytest.raises(portable_update.PortableApplyError,
-                       match="ShamsiTray.exe"):
+                       match="ShamsiTray"):
         portable_update.stage_and_launch(app_dir, zip_path, "2.0.0.1",
                                          pc.sha256_file(zip_path))
 
@@ -421,7 +421,7 @@ def test_copy_failure_before_touching_a_running_copy_preserves_it(
 def test_chmod_failure_removes_the_staged_temp_copy(tree, monkeypatch):
     app_dir, zip_path, temp_copy = tree
 
-    def chmod_fails(path, mode):
+    def chmod_fails(path, mode, **kwargs):
         raise OSError("chmod refused")
 
     monkeypatch.setattr(portable_update.os, "chmod", chmod_fails)

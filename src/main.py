@@ -7,12 +7,15 @@ ShamsiTray application. It sets up the application instance, handles asset
 verification, loads necessary resources like fonts, and launches the system
 tray icon controller.
 """
-import ctypes
+import hashlib
 import os
+import shutil
+import subprocess
 import sys
 
 from PySide6.QtCore import QLockFile, Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from config import APP_CONFIG
@@ -27,7 +30,6 @@ from utils.asset_loader import verify_assets, load_fonts
 from utils.date_utils import to_persian_digits
 from utils.json_settings import JsonSettings
 from utils.logger import install_qt_message_handler, setup_logging
-from utils.settings_migration import migrate_from_registry
 from utils.stylesheet_guard import install_stylesheet_guard
 from core.app_controller import SystemTrayIcon
 from core.update_checker import (clear_applied_installer,
@@ -37,19 +39,71 @@ from ui.widgets.confirm_dialog import ConfirmDialog
 from ui.windows.tutorial_window import TutorialWindow
 
 logger = setup_logging(__name__)
-# The Qt-free heal module cannot import utils.logger (that imports config),
-# so its wait-start diagnostics ride the shared handlers from here.
 setup_logging("portable_common")
 
+SHOW_FLAG = "--show"
+WINDOW_FLAG = "--window"
+VERSION_FLAG = "--version"
+
+
+def _ipc_server_name() -> str:
+    """Deterministic per-instance local socket name scoped to this data dir."""
+    digest = hashlib.sha1(
+        str(APP_CONFIG.instance_lock_path()).encode("utf-8")
+    ).hexdigest()[:12]
+    return f"shamsitray-{digest}"
+
+
+def _signal_running_instance() -> bool:
+    """Ask an already-running ShamsiTray instance to open/raise its calendar."""
+    socket = QLocalSocket()
+    socket.connectToServer(_ipc_server_name())
+    if not socket.waitForConnected(250):
+        return False
+    socket.write(b"SHOW\n")
+    socket.flush()
+    socket.waitForBytesWritten(250)
+    socket.disconnectFromServer()
+    return True
+
+
+def _start_wakeup_server(tray_icon: SystemTrayIcon) -> QLocalServer:
+    """Listen for second-instance launch pings so re-launching opens the calendar."""
+    name = _ipc_server_name()
+    QLocalServer.removeServer(name)
+    server = QLocalServer(tray_icon)
+
+    def _on_connection():
+        while server.hasPendingConnections():
+            conn = server.nextPendingConnection()
+            if conn is not None:
+                conn.readAll()
+                conn.disconnectFromServer()
+                conn.deleteLater()
+            tray_icon.show_calendar()
+
+    server.newConnection.connect(_on_connection)
+    if not server.listen(name):
+        logger.debug(f"Could not start single-instance IPC server ({name}): {server.errorString()}")
+    return server
+
+
 def _handoff_failure_notice() -> None:
-    """A native message box: no QApplication exists yet at handoff time."""
+    """Best-effort desktop notification / stderr notice when no QApplication exists."""
+    text = "بروزرسانی اعمال شد. لطفا برنامه را دوباره اجرا کنید."
+    print(f"{APP_CONFIG.APP_NAME}: {text}", file=sys.stderr)
+    notify = shutil.which("notify-send")
+    if not notify:
+        return
     try:
-        ctypes.windll.user32.MessageBoxW(
-            None, "بروزرسانی اعمال شد. لطفا برنامه را دوباره اجرا کنید.",
-            APP_CONFIG.APP_NAME, 0x00000040)  # MB_ICONINFORMATION
-    except Exception:
-        # The handoff failure path must never break the exit itself; the
-        # log line beside it carries the same fact.
+        subprocess.run(
+            [notify, "-a", APP_CONFIG.APP_NAME, APP_CONFIG.APP_NAME, text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
         pass
 
 
@@ -245,6 +299,10 @@ def main():
     # boot heal: it must never contend with a running instance, and it must
     # never repair an interrupted update it did not diagnose. A live
     # QApplication is built first for the asset/font checks.
+    if VERSION_FLAG in sys.argv:
+        print(f"{APP_CONFIG.APP_NAME} {APP_CONFIG.APP_VERSION} (Linux)")
+        sys.exit(0)
+
     if SELF_CHECK_FLAG in sys.argv:
         _ensure_qapp(None)
         sys.exit(_run_self_check())
@@ -350,18 +408,14 @@ def main():
                 sys.exit(1)
             logger.warning("Another ShamsiTray instance is already running; exiting.")
             if ready_token is not None:
-                # The updater's launch-confirm reads this code as "another
-                # instance already runs the updated tree"; a modal notice would
-                # only hold the process alive past that window.
                 sys.exit(ALREADY_RUNNING_EXIT)
             app = _ensure_qapp(app)
+            if _signal_running_instance():
+                logger.info("Signaled running ShamsiTray instance to open calendar.")
+                sys.exit(ALREADY_RUNNING_EXIT)
             ConfirmDialog.notify(None, "اجرای برنامه",
                                  "یک نسخه دیگر از برنامه در حال اجرا است.",
                                  glyph=APP_CONFIG.FAS.FA_CIRCLE_INFO)
-            # A distinct code, not 0: the portable updater's launch-confirm
-            # window reads ANY exit as a crashed boot and would roll back a
-            # good update - this one means "another instance already runs the
-            # updated tree" there.
             sys.exit(ALREADY_RUNNING_EXIT)
         # The updater may have published its ownership marker between the
         # pre-lock wait and taking the lock; holding the lock through its
@@ -500,18 +554,7 @@ def main():
                              danger=True, glyph=APP_CONFIG.FAS.FA_CIRCLE_EXCLAMATION)
         sys.exit(1)
 
-    if sys.platform == 'win32':
-        try:
-            # Stable AppUserModelID: Microsoft's AppUserModelID guidance says the
-            # version segment is only for apps that must coexist as separate
-            # taskbar entities, and should be omitted otherwise so an upgrade
-            # keeps the same identity (pinning, jump lists). A version-qualified
-            # ID here reset taskbar identity on every release.
-            myappid = f"{APP_CONFIG.COMPANY_NAME}.{APP_CONFIG.APP_NAME}"
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
-            logger.debug("Windows AppUserModelID set successfully")
-        except Exception as e:
-            logger.warning(f"Failed to set Windows AppUserModelID: {e}")
+    QGuiApplication.setDesktopFileName("shamsitray")
 
     try:
         load_fonts()
@@ -520,19 +563,19 @@ def main():
                              danger=True, glyph=APP_CONFIG.FAS.FA_CIRCLE_EXCLAMATION)
         sys.exit(1)
 
-    # Give every widget a concrete default font. Without this, widgets that
-    # never get an explicit font inherit one with pointSize -1, and Qt emits
-    # "QFont::setPointSize: Point size <= 0 (-1)" while re-resolving fonts
-    # under Windows fractional DPI scaling (e.g. 125%).
     app.setFont(QFont(APP_CONFIG.FONT_FAMILY, 10))
 
-    if not QSystemTrayIcon.isSystemTrayAvailable():
-        ConfirmDialog.notify(None, "خطا", "ناحیه اعلان (System Tray) در این سیستم پیدا نشد.",
-                             danger=True, glyph=APP_CONFIG.FAS.FA_CIRCLE_EXCLAMATION)
-        sys.exit(1)
+    tray_available = QSystemTrayIcon.isSystemTrayAvailable()
+    force_window = WINDOW_FLAG in sys.argv
+    show_on_start = SHOW_FLAG in sys.argv
+    standalone_mode = force_window or not tray_available
+    if not tray_available:
+        logger.info(
+            "No system tray detected (common on vanilla GNOME without an "
+            "AppIndicator extension); launching in standalone window mode."
+        )
 
     settings = JsonSettings()
-    migrate_from_registry(settings)
 
     # An unreadable store is not a first run: the preferences are gone, and the
     # user should know rather than wonder later why their choices reverted. The
@@ -571,9 +614,18 @@ def main():
             glyph=APP_CONFIG.FAS.FA_CIRCLE_INFO)
 
     tray_icon = SystemTrayIcon(settings=settings,
-                              launched_by_updater=launched_by_updater)
-    tray_icon.show()
-    logger.info("System tray icon initialized")
+                               launched_by_updater=launched_by_updater,
+                               standalone_mode=standalone_mode)
+    if not standalone_mode:
+        tray_icon.show()
+        logger.info("System tray icon initialized")
+        if show_on_start:
+            tray_icon.show_calendar()
+    else:
+        app.setQuitOnLastWindowClosed(True)
+        tray_icon.show_calendar()
+        logger.info("Standalone calendar window initialized")
+    _start_wakeup_server(tray_icon)
     if ready_token is not None:
         if signal_update_ready(ready_token):
             logger.info("Signaled updater readiness.")

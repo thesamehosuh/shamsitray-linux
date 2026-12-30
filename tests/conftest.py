@@ -95,34 +95,11 @@ def redirect_boot_failure_log(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def silent_reminder_pings(monkeypatch):
-    """Keep the reminder card's ping off the host audio in tests.
-
-    A test that surfaces a due reminder drives a real reconcile round, and
-    the round's ping goes through winsound - the developer would hear the
-    Windows notification sound once per reminder boot across the suite.
-    Tests exercise the ping directly with a swapped seam, so the binding is
-    dropped outright the way the stray network checks are.
-    """
+    """Keep the reminder card's ping off the host audio in tests."""
     import core.app_controller as controller
 
     monkeypatch.setattr(controller, "play_reminder_sound", lambda: None)
     monkeypatch.setattr(controller, "prewarm_reminder_sound", lambda: None)
-
-
-@pytest.fixture(autouse=True)
-def no_real_shell_focus(monkeypatch):
-    """Pin the "did the tray flyout take the foreground?" query to False.
-
-    That query reads the real desktop, and a popup dismissal test must not
-    depend on whatever happens to hold focus on the developer's machine (a
-    console running the suite sits there, and on another host it could be the
-    shell's own flyout). Tests that pin the flyout verdict patch the seam
-    themselves.
-    """
-    import ui.windows.base_window as base_window_module
-
-    monkeypatch.setattr(base_window_module,
-                        "win32_foreground_is_tray_flyout", lambda: False)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -230,15 +207,10 @@ def redirect_shared_log_handlers(tmp_path, monkeypatch):
 
 @pytest.fixture
 def isolated_local_temp(tmp_path, monkeypatch):
-    """Point the second temp root at a folder this test owns.
-
-    pytest's ``tmp_path`` sits under the real ``%LOCALAPPDATA%\\Temp``, and
-    ``portable_common.temp_roots()`` also asks that folder (the shell's
-    zip-launch extraction lands there). Left real, a fixture path meant to be
-    "outside the temp dir" would still read as contained, so the portable
-    suites below opt in through ``pytest.mark.usefixtures``.
-    """
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+    """Point XDG_RUNTIME_DIR at a folder this test owns so temp-root checks are isolated."""
+    runtime_dir = tmp_path / "xdg-runtime"
+    runtime_dir.mkdir(exist_ok=True)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
 
 
 @pytest.fixture
@@ -285,11 +257,7 @@ def tray(qtbot, user_data, fake_startup_registry):
     icon = SystemTrayIcon(settings=JsonSettings(APP_CONFIG.SETTINGS_FILE_PATH),
                           startup_registry=fake_startup_registry)
     yield icon
-    # The tray installs a native event filter on the application object, which
-    # outlives the test: without this every tray test leaves another live filter
-    # holding bound callbacks, and the boot timer it schedules can fire inside a
-    # LATER test's event loop.
-    QCoreApplication.instance().removeNativeEventFilter(icon.event_filter)
+    icon.event_watcher.stop()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -342,10 +310,10 @@ def dispose_tray_controllers(monkeypatch):
 
     monkeypatch.setattr(SystemTrayIcon, "__init__", tracking_init)
     yield
-    app = QCoreApplication.instance()
     for icon in born:
         try:
-            app.removeNativeEventFilter(icon.event_filter)
+            if hasattr(icon, "event_watcher") and icon.event_watcher is not None:
+                icon.event_watcher.stop()
             icon.deleteLater()
             for name in ("calendar_widget", "converter_window", "distance_window",
                          "event_manager_window", "holiday_viewer_window",

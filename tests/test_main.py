@@ -57,16 +57,21 @@ class FakeApp:
 class FakeTray:
     instances = []
 
-    def __init__(self, settings=None, launched_by_updater=False):
+    def __init__(self, settings=None, launched_by_updater=False, standalone_mode=False):
         self.settings = settings
         self.launched_by_updater = launched_by_updater
+        self.standalone_mode = standalone_mode
         self.shown = False
+        self.calendar_shown = False
         self.tutorial_window = None
         self.released_offers = 0
         FakeTray.instances.append(self)
 
     def show(self):
         self.shown = True
+
+    def show_calendar(self):
+        self.calendar_shown = True
 
     def release_deferred_update_offer(self):
         self.released_offers += 1
@@ -145,7 +150,8 @@ def stubbed(monkeypatch, tmp_path):
     monkeypatch.setattr(main_module, "install_qt_message_handler", lambda: None)
     monkeypatch.setattr(main_module, "verify_assets", lambda: None)
     monkeypatch.setattr(main_module, "load_fonts", lambda: None)
-    monkeypatch.setattr(main_module, "migrate_from_registry", lambda settings: None)
+    monkeypatch.setattr(main_module, "_start_wakeup_server", lambda tray: None)
+    monkeypatch.setattr(main_module, "_signal_running_instance", lambda: False)
 
     notifies = []
     monkeypatch.setattr(main_module.ConfirmDialog, "notify",
@@ -362,17 +368,16 @@ def test_main_font_failure_exits_with_error(stubbed, monkeypatch):
     assert stubbed.notifies and "fonts were loaded" in stubbed.notifies[0][0][2]
 
 
-def test_main_without_tray_exits(stubbed):
-    stubbed.sys  # keep reference
-    import main as m
-
-    # Patch the class method the stubbed module actually consults.
-    m.QSystemTrayIcon.isSystemTrayAvailable = staticmethod(lambda: False)
+def test_main_without_tray_opens_standalone_window(stubbed, monkeypatch):
+    monkeypatch.setattr(main_module.QSystemTrayIcon, "isSystemTrayAvailable",
+                        staticmethod(lambda: False))
     with pytest.raises(SystemExit) as exit_info:
         main_module.main()
-    assert exit_info.value.code == 1
-    assert stubbed.trays == []
-    assert stubbed.notifies  # themed error dialog instead of QMessageBox
+    assert exit_info.value.code == 0
+    assert len(stubbed.trays) == 1
+    assert stubbed.trays[0].standalone_mode is True
+    assert stubbed.trays[0].calendar_shown is True
+    assert stubbed.apps[0].quit_on_last_window_closed is True
 
 
 def test_main_single_instance_shows_themed_notice(stubbed, monkeypatch):
@@ -495,34 +500,14 @@ def test_main_lock_error_other_than_contention_exits_non_zero(stubbed, monkeypat
     assert stubbed.notifies[0][1].get("danger") is True
 
 
-def test_main_registers_windows_appid_only_on_windows(stubbed, monkeypatch):
-    calls = []
-
-    fake_ctypes = SimpleNamespace(windll=SimpleNamespace(shell32=SimpleNamespace(
-        SetCurrentProcessExplicitAppUserModelID=lambda appid: calls.append(appid))))
-    monkeypatch.setattr(main_module, "ctypes", fake_ctypes)
-    with pytest.raises(SystemExit):
+def test_main_sets_linux_desktop_file_name(stubbed, monkeypatch):
+    seen = []
+    monkeypatch.setattr(main_module.QGuiApplication, "setDesktopFileName",
+                        staticmethod(lambda name: seen.append(name)))
+    with pytest.raises(SystemExit) as exit_info:
         main_module.main()
-    assert calls == []  # on Linux the win32 branch is skipped entirely
-
-
-def test_main_appusermodelid_is_stable_across_releases(stubbed, monkeypatch):
-    """WIN-3 revisited: the AppUserModelID must NOT carry the version.
-
-    Microsoft's AppUserModelID docs: the version segment is only for apps
-    whose versions must coexist as distinct taskbar entities and should be
-    omitted otherwise, so an upgrade keeps the same identity (pinning, jump
-    lists). The version-qualified ID reset taskbar identity every release."""
-    calls = []
-
-    fake_ctypes = SimpleNamespace(windll=SimpleNamespace(shell32=SimpleNamespace(
-        SetCurrentProcessExplicitAppUserModelID=lambda appid: calls.append(appid))))
-    monkeypatch.setattr(main_module, "ctypes", fake_ctypes)
-    stubbed.sys.platform = "win32"
-    with pytest.raises(SystemExit):
-        main_module.main()
-    assert calls == [f"{APP_CONFIG.COMPANY_NAME}.{APP_CONFIG.APP_NAME}"]
-    assert APP_CONFIG.APP_VERSION not in calls[0]  # stable, version-free
+    assert exit_info.value.code == 0
+    assert seen == ["shamsitray"]
 
 
 # --- portable boot self-heal wired into main() -----------------------------------

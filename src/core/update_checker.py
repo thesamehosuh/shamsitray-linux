@@ -73,8 +73,8 @@ DOWNLOAD_PROGRESS_INTERVAL_MS = 100
 # zip (staged and swapped by the updater). A release carries both, so each
 # shape must land the flavor on its OWN asset, never on the other's; the
 # mirror-spelled prefixes keep old-asset re-uploads from matching twice.
-INSTALLER_ASSET_PREFIX = "ShamsiTraySetup"
-INSTALLER_ASSET_SUFFIX = ".exe"
+INSTALLER_ASSET_PREFIX = "ShamsiTrayLinux"
+INSTALLER_ASSET_SUFFIX = ".tar.gz"
 PORTABLE_ZIP_ASSET_PREFIX = "ShamsiTrayPortable"
 PORTABLE_ZIP_ASSET_SUFFIX = ".zip"
 # The static feed's own schema version. A build reads only the schema it knows:
@@ -1799,6 +1799,7 @@ class UpdateChecker(QObject):
                     if data:
                         hasher.update(data)
                         file_handle.write(data)
+                        file_handle.flush()
                 except OSError as e:
                     # Disk full / AV scanning the .part: an exception escaping a Qt
                     # slot hard-aborts the process (qFatal), so I/O failures are
@@ -2101,6 +2102,7 @@ class UpdateChecker(QObject):
             emits the final (size, size) regardless."""
             file_handle.seek(seg["start"] + seg["received"])
             file_handle.write(data)
+            file_handle.flush()
             seg["received"] += len(data)
             received_total[0] += len(data)
             now = time.monotonic()

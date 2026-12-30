@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ShamsiTray
+Name[fa]=شمسی‌تری
+GenericName=Persian Calendar
+GenericName[fa]=تقویم شمسی
+Comment=Lightweight Persian (Jalali/Shamsi) system tray calendar for Linux
+Comment[fa]=تقویم سبک شمسی در ناحیه اعلان لینوکس
+Exec=shamsitray
+Icon=shamsitray
+Terminal=false
+Categories=Utility;Calendar;Office;
+Keywords=persian;jalali;shamsi;calendar;تقویم;شمسی;جلالی;
+StartupNotify=false
+StartupWMClass=shamsitray
+Actions=ShowCalendar;
+
+[Desktop Action ShowCalendar]
+Name=Open Calendar Window
+Name[fa]=باز کردن پنجره تقویم
+Exec=shamsitray --window

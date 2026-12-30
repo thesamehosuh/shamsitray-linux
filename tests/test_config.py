@@ -1,7 +1,6 @@
 """Tests for config: paths, settings keys, digit maps, themes and helpers."""
 import shutil
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -18,7 +17,7 @@ def test_app_identity():
 
 def test_asset_paths_live_under_project_root():
     assert APP_CONFIG.ASSETS_DIR == APP_CONFIG.PROJECT_ROOT / "assets"
-    assert APP_CONFIG.ICON_PATH == APP_CONFIG.ASSETS_DIR / "images" / "icons" / "icon.ico"
+    assert APP_CONFIG.ICON_PATH == APP_CONFIG.ASSETS_DIR / "images" / "icons" / "logo.png"
     assert APP_CONFIG.FONT_DIR == APP_CONFIG.ASSETS_DIR / "fonts"
     assert APP_CONFIG.HOLIDAYS_FILE_PATH == APP_CONFIG.ASSETS_DIR / "data" / "holidays.json"
     assert APP_CONFIG.TUTORIAL_GIF_PATH == APP_CONFIG.ASSETS_DIR / "images" / "welcome.gif"
@@ -43,12 +42,6 @@ def test_settings_keys_are_unique():
         APP_CONFIG.IGNORED_UPDATE_VERSION_SETTING_KEY,
     ]
     assert len(keys) == len(set(keys))
-
-    # The legacy registry-era events key is no longer a live setting key
-    # (DEAD-6): it moved to settings_migration, where the one-time migration
-    # reads the old registry blob.
-    from utils.settings_migration import LEGACY_USER_EVENTS_SETTING_KEY
-    assert LEGACY_USER_EVENTS_SETTING_KEY not in keys
 
 
 def test_ensure_user_data_dirs_creates_tree(user_data):
@@ -229,30 +222,16 @@ def test_portable_lock_hashes_the_app_dir_into_temp(tmp_path, monkeypatch):
     assert lock.parent == shared_temp_dir()
     assert lock.name.startswith("ShamsiTray-")
     assert lock != APP_CONFIG.USER_DATA_DIR / "app.lock"
-    # Spelling variants of the same folder must reach the same lock: normcase
-    # folds case, so an upper-cased spelling hashes identically (realpath runs
-    # first because 8.3 spellings of the same dir do not share the long form).
-    upper = Path(str(tmp_path).upper())
-    monkeypatch.setattr(Config, "APP_DIR", upper)
-    assert APP_CONFIG.instance_lock_path() == lock
+    # Symlinks to the same portable directory must resolve to the same lock.
+    alias = tmp_path.parent / (tmp_path.name + "-link")
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    try:
+        monkeypatch.setattr(Config, "APP_DIR", alias)
+        assert APP_CONFIG.instance_lock_path() == lock
+    finally:
+        alias.unlink()
     monkeypatch.setattr(Config, "APP_DIR", tmp_path / "elsewhere")
     assert APP_CONFIG.instance_lock_path().name != lock.name
-
-
-def test_portable_lock_treats_the_8_3_spelling_as_the_same_folder(tmp_path, monkeypatch):
-    import ctypes
-
-    short = ctypes.create_unicode_buffer(260)
-    long_form = str(tmp_path)
-    if ctypes.windll.kernel32.GetShortPathNameW(long_form, short, 260) == 0:
-        pytest.skip("volume does not produce 8.3 names")
-    if short.value == long_form:
-        pytest.skip("8.3 name equals the long form")
-    monkeypatch.setattr(Config, "IS_PORTABLE_BUILD", True)
-    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
-    long_lock = APP_CONFIG.instance_lock_path().name
-    monkeypatch.setattr(Config, "APP_DIR", Path(short.value))
-    assert APP_CONFIG.instance_lock_path().name == long_lock
 
 
 def test_theme_map_covers_the_gallery_catalogue():

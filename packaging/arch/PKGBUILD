@@ -1,0 +1,36 @@
+# Maintainer: Hosuh <https://github.com/thesamehosuh>
+pkgname=shamsitray-linux
+pkgver=1.5.0
+pkgrel=1
+pkgdesc="A lightweight Persian (Jalali/Shamsi) system tray calendar for Linux (Wayland & X11)"
+arch=('any')
+url="https://github.com/thesamehosuh/shamsitray-linux"
+license=('MIT')
+depends=('python>=3.12' 'pyside6' 'python-jdatetime')
+optdepends=(
+    'libcanberra: desktop sound theme notifications for reminders'
+    'pipewire: reminder sound playback via pw-play'
+    'libnotify: desktop notifications for updater notices'
+    'gnome-shell-extension-appindicator: system tray icon support on GNOME'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+
+    install -d "${pkgdir}/usr/lib/shamsitray"
+    cp -r src assets run.py "${pkgdir}/usr/lib/shamsitray/"
+
+    install -Dm755 /dev/stdin "${pkgdir}/usr/bin/shamsitray" <<'EOF'
+#!/usr/bin/env bash
+exec python3 /usr/lib/shamsitray/run.py "$@"
+EOF
+
+    install -Dm644 packaging/shamsitray.desktop \
+        "${pkgdir}/usr/share/applications/shamsitray.desktop"
+    install -Dm644 assets/images/icons/logo.png \
+        "${pkgdir}/usr/share/icons/hicolor/256x256/apps/shamsitray.png"
+    install -Dm644 LICENSE \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

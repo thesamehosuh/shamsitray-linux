@@ -156,16 +156,21 @@ def _log(message: str) -> None:
 
 
 def _message_box(text: str, icon: int) -> None:
-    """The one Windows notice the run ends with. Best-effort."""
+    """Best-effort desktop notification / stderr notice on Linux."""
+    print(f"ShamsiTray Updater: {text}", file=sys.stderr)
+    notify = shutil.which("notify-send")
+    if not notify:
+        return
+    urgency = "critical" if icon == _MP_ICON_ERROR else "normal"
     try:
-        import ctypes
-        user32 = ctypes.windll.user32
-        user32.MessageBoxW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p,
-                                       ctypes.c_wchar_p, ctypes.c_uint)
-        user32.MessageBoxW.restype = ctypes.c_int
-        user32.MessageBoxW(None, text, "ShamsiTray Updater",
-                           icon | _MP_SETFOREGROUND | _MP_TOPMOST)
-    except (AttributeError, OSError):
+        subprocess.run(
+            [notify, "-u", urgency, "-a", "ShamsiTray", "ShamsiTray Updater", text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
         pass
 
 
@@ -368,7 +373,7 @@ def _rmtree(path: Path) -> None:
     """rmtree tolerating read-only files (the manifest is shipped read-only)."""
     def _force(function, target, _exc):
         try:
-            os.chmod(target, stat.S_IWRITE)
+            os.chmod(target, stat.S_IRWXU)
         except OSError:
             pass
         function(target)
@@ -521,34 +526,26 @@ def _write_record(record_path: Path, record: dict, state: str) -> None:
 # --- waiting for the running app ---------------------------------------------
 
 def _wait_pid_exit(pid: int, timeout_ms: int) -> None:
-    """Block until the given process has terminated.
+    """Block until the given POSIX process has terminated.
 
-    OpenProcess failing means it already exited (or never existed on this
-    machine - a stick carried across hosts). A waiting process that outlives
-    the deadline raises. Bounded on purpose: a hung app refuses the update
-    rather than hanging a windowless process forever.
+    ``os.kill(pid, 0)`` raising ``ProcessLookupError`` means the process has
+    already exited (or never existed on this host). A waiting process that
+    outlives ``timeout_ms`` raises ``TimeoutError``.
     """
-    if sys.platform != "win32":
+    pid = int(pid)
+    if pid <= 0:
         return
-    import ctypes
-    SYNCHRONIZE = 0x00100000
-    WAIT_TIMEOUT = 0x00000102
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenProcess.argtypes = (ctypes.c_uint, ctypes.c_long, ctypes.c_uint)
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint)
-    kernel32.WaitForSingleObject.restype = ctypes.c_uint
-    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-    kernel32.CloseHandle.restype = ctypes.c_long
-    handle = kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
-    if not handle:
-        return
-    try:
-        if kernel32.WaitForSingleObject(ctypes.c_void_p(handle),
-                                        int(timeout_ms)) == WAIT_TIMEOUT:
+    deadline = time.monotonic() + (max(0, int(timeout_ms)) / 1000.0)
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass  # process exists under another uid; keep waiting until deadline
+        if time.monotonic() >= deadline:
             raise TimeoutError(f"process {pid}")
-    finally:
-        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        time.sleep(0.05)
 
 
 # --- the swap -----------------------------------------------------------------
@@ -1033,23 +1030,23 @@ def run(argv: Optional[List[str]] = None) -> int:
         return BANNED_MODULES_EXIT
 
     if argv[1:2] == ["--self-check"]:
-        if sys.platform != "win32":
-            print(f"ShamsiTray updater: Windows is required, this host is "
+        if not sys.platform.startswith("linux"):
+            print(f"ShamsiTray updater: Linux is required, this host is "
                   f"{sys.platform}", file=sys.stderr)
-            _log("self-check: refused, not a Windows host")
+            _log("self-check: refused, not a Linux host")
             return REFUSED_EXIT
         print(f"ShamsiTray updater self-check OK "
               f"(protocol {pc.UPDATER_PROTOCOL_VERSION})")
         _log("self-check: ok")
         return 0
 
-    if sys.platform != "win32":
-        _message_box("This updater runs on Windows only.", _MP_ICON_ERROR)
+    if not sys.platform.startswith("linux"):
+        _message_box("This updater runs on Linux only.", _MP_ICON_ERROR)
         return REFUSED_EXIT
 
     try:
         if len(argv) != 2:
-            raise Refusal("usage: updater.exe <app folder>")
+            raise Refusal("usage: updater <app folder>")
         code, reason = _update(Path(argv[1]))
     except Refusal as refusal:
         code, reason = REFUSED_EXIT, str(refusal)

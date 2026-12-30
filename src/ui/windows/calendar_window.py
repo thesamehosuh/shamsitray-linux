@@ -33,7 +33,7 @@ from utils.logger import setup_logging
 from utils.ui_helpers import (FocusRingButton, clamp_popup_to_work_area,
                               contrast_ratio, focus_next_within, legible_on,
                               mix_colors, nav_button_stylesheet,
-                              rgba_string, win32_set_topmost)
+                              rgba_string)
 from ui.widgets.arrow_navigation import (ArrowMember, ArrowRow,
                                          install_arrow_rows)
 from ui.widgets.calendar_day_cell import (CalendarDateAction, CalendarDayCell,
@@ -141,6 +141,9 @@ class PersianCalendarWidget(BaseFramelessWindow):
     # Emitted from hideEvent, the one path every dismissal (close, outside
     # click, programmatic hide) funnels through.
     popup_hidden = Signal()
+    # Emitted when the standalone-mode menu button is clicked (used when no
+    # system tray is available on the desktop environment, e.g. vanilla GNOME).
+    menu_requested = Signal(object)
 
     def __init__(self, holidays_cache: dict, user_events: dict,
                  reminder_prefill: Optional[Callable[[], Optional[dict]]] = None):
@@ -283,10 +286,14 @@ class PersianCalendarWidget(BaseFramelessWindow):
             return
         if wanted and not self._band_applied and self.isVisible():
             self._band_applied = True
-            win32_set_topmost(int(self.winId()), True)
+            handle = self.windowHandle()
+            if handle is not None and not self._standalone_mode:
+                handle.setFlags(handle.flags() | Qt.WindowType.WindowStaysOnTopHint)
         elif not wanted and self._band_applied:
             self._band_applied = False
-            win32_set_topmost(int(self.winId()), False)
+            handle = self.windowHandle()
+            if handle is not None and not self._standalone_mode:
+                handle.setFlags(handle.flags() & ~Qt.WindowType.WindowStaysOnTopHint)
 
     def _watch_sub_windows(self, *widgets) -> None:
         """Route a sub-window's show/hide through ``_sync_sub_window_topmost``."""
@@ -714,12 +721,36 @@ class PersianCalendarWidget(BaseFramelessWindow):
         self.gregorian_date_label.clicked.connect(self._toggle_gregorian_format)
         self.today_btn = FocusRingButton("امروز")
         self.today_btn.clicked.connect(self.go_to_today)
+        # Shown only in standalone (no-tray) window mode so users on vanilla
+        # GNOME or minimal WMs can reach every tool window and setting.
+        self.menu_btn = FocusTooltipButton("منو")
+        self.menu_btn.setAccessibleName("منوی برنامه")
+        self.menu_btn.setToolTip("منو و ابزارها")
+        self.menu_btn.clicked.connect(self._on_menu_btn_clicked)
+        self.menu_btn.hide()
+        self.standalone_close_btn = FocusTooltipButton(APP_CONFIG.FAS.FA_XMARK)
+        self.standalone_close_btn.setAccessibleName("بستن برنامه")
+        self.standalone_close_btn.setToolTip("بستن")
+        self.standalone_close_btn.clicked.connect(self.close)
+        self.standalone_close_btn.hide()
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 10)
+        layout.setSpacing(6)
         layout.addWidget(self.gregorian_date_label)
         layout.addStretch()
+        layout.addWidget(self.menu_btn)
         layout.addWidget(self.today_btn)
+        layout.addWidget(self.standalone_close_btn)
         return layout
+
+    def _on_menu_btn_clicked(self) -> None:
+        anchor = self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft())
+        self.menu_requested.emit(anchor)
+
+    def set_standalone_mode(self, enabled: bool) -> None:
+        super().set_standalone_mode(enabled)
+        self.menu_btn.setVisible(bool(enabled))
+        self.standalone_close_btn.setVisible(bool(enabled))
 
     def _create_weekdays_header(self) -> QHBoxLayout:
         layout = QHBoxLayout()
@@ -800,6 +831,14 @@ class PersianCalendarWidget(BaseFramelessWindow):
         metrics = self.today_btn.fontMetrics()
         self.today_btn.setFixedSize(max(60, metrics.horizontalAdvance(self.today_btn.text()) + 2),
                                     max(30, metrics.height()))
+        self.menu_btn.setFont(today_button_font)
+        self.menu_btn.setStyleSheet(nav_button_stylesheet(APP_CONFIG.get_current_palette(), palette['HOVER_BG']))
+        menu_metrics = self.menu_btn.fontMetrics()
+        self.menu_btn.setFixedSize(max(44, menu_metrics.horizontalAdvance(self.menu_btn.text()) + 14),
+                                   max(30, menu_metrics.height()))
+        self.standalone_close_btn.setFont(QFont(APP_CONFIG.FONT_AWESOME_FAMILY, 10))
+        self.standalone_close_btn.setStyleSheet(nav_button_stylesheet(APP_CONFIG.get_current_palette(), "transparent"))
+        self.standalone_close_btn.setFixedSize(30, 30)
         header_style = f"color: {text_color}; font-size: {APP_CONFIG.FONT_SIZE_HEADER}px; font-weight: bold; font-family: '{APP_CONFIG.FONT_FAMILY}';"
         self.year_label.setStyleSheet(header_style)
         self.month_label.setStyleSheet(header_style)

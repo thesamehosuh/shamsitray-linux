@@ -37,7 +37,7 @@ def test_tool_window_fits_the_work_area(tray, qtbot, opener, attribute):
     qtbot.waitExposed(window)
     area = window.screen().availableGeometry()
     assert window.height() <= area.height()
-    design_height = 531 if attribute == "theme_gallery_window" else 528
+    design_height = {"theme_gallery_window": 531, "event_manager_window": 536}.get(attribute, 528)
     if area.height() >= design_height:
         assert window.height() == design_height
     if attribute == "event_manager_window":

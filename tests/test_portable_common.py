@@ -196,25 +196,20 @@ def test_version_fits_file_resource_limits_each_component_to_16_bits():
     assert pc.version_fits_file_resource(None) is False
 
 
-# --- ctypes version resource reader ------------------------------------------
+# --- Linux bundle version.txt reader -----------------------------------------
 
-@pytest.mark.skipif(pc._VERSION_DLL is None, reason="version.dll unavailable on this OS")
-def test_read_file_version_reads_the_running_python_exe():
-    parts = read_file_version(sys.executable)
-    if parts is None:
-        pytest.skip("the running python.exe carries no version resource")
-    assert len(parts) == 4
-    assert all(isinstance(n, int) and n >= 0 for n in parts)
-    # The interpreter at least claims a version in its own major line.
-    assert "3.12" in sys.version or str(parts[0]) in sys.version.split()[0]
+def test_read_file_version_reads_sibling_version_txt(tmp_path):
+    binary = tmp_path / pc.APP_EXE_NAME
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / pc.VERSION_FILE_NAME).write_text("1.4.1\n", encoding="utf-8")
+    assert read_file_version(binary) == (1, 4, 1, 0)
 
 
-@pytest.mark.skipif(pc._VERSION_DLL is None, reason="version.dll unavailable on this OS")
-def test_read_file_version_returns_none_for_a_non_pe_file(tmp_path):
+def test_read_file_version_returns_none_when_missing_or_invalid(tmp_path):
     plain = tmp_path / "plain.txt"
-    plain.write_text("not an executable", encoding="utf-8")
+    plain.write_text("not a version", encoding="utf-8")
     assert read_file_version(plain) is None
-    assert read_file_version(tmp_path / "missing.exe") is None
+    assert read_file_version(tmp_path / "missing") is None
 
 
 # --- updater runtime guard ----------------------------------------------------
@@ -241,7 +236,7 @@ def test_importing_portable_common_pollutes_nothing():
 # --- bundle-identity constants the updater and packager consume ---------------
 
 def test_the_bundle_identity_constants():
-    assert pc.APP_EXE_NAME == "ShamsiTray.exe"
+    assert pc.APP_EXE_NAME == "ShamsiTray"
     assert pc.PENDING_UPDATE_FILE == "pending_update.json"
     assert pc.MANIFEST_NAME == "bundle_manifest.txt"
     assert pc.PORTABLE_MARKER_FILE == "portable.flag"
@@ -1111,20 +1106,18 @@ def test_contained_temp_file_accepts_only_a_file_under_the_tempdir(
 
 
 def test_temp_roots_ask_both_temp_spellings(tmp_path, monkeypatch):
-    """TEMP and %LOCALAPPDATA%\\Temp do not have to agree, and Explorer's
-    zip-launch extraction uses the second one - both are asked, resolved, and
-    de-duplicated when they name the same folder."""
+    """gettempdir() and XDG_RUNTIME_DIR are both included, resolved, and de-duped."""
     temp_dir = tmp_path / "Temp"
     temp_dir.mkdir()
-    local_app_data = tmp_path / "LocalAppData"
+    runtime_dir = tmp_path / "Runtime"
+    runtime_dir.mkdir()
     monkeypatch.setattr(pc.tempfile, "gettempdir", lambda: str(temp_dir))
-    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
 
-    assert pc.temp_roots() == (temp_dir.resolve(),
-                               (local_app_data / "Temp").resolve())
+    assert pc.temp_roots() == (temp_dir.resolve(), runtime_dir.resolve())
 
-    # Both spellings naming one folder is one root, not two.
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    # Both naming one folder is one root, not two.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(temp_dir))
     assert pc.temp_roots() == (temp_dir.resolve(),)
 
 
@@ -1149,7 +1142,6 @@ def test_app_folder_in_temp_answers_only_for_a_folder_under_temp(
     assert pc.app_folder_in_temp(unpacked) is True
     assert pc.app_folder_in_temp(str(unpacked)) is True
     assert pc.app_folder_in_temp(unpacked / ".." / unpacked.name) is True
-    assert pc.app_folder_in_temp(str(unpacked).upper()) is True
     assert pc.app_folder_in_temp(extracted) is False
     assert pc.app_folder_in_temp(neighbour) is False
     assert pc.app_folder_in_temp(tmp_path / "gone") is False
@@ -1686,7 +1678,8 @@ def test_relaunch_app_spawns_the_updated_exe_detached_and_sanitized(
     assert not [key for key in env if key.startswith(("_PYI_", "_MEI"))]
     assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
     assert env["PATH"] == "kept"
-    assert kwargs["creationflags"] == pc._LAUNCH_CREATIONFLAGS
+    assert kwargs["start_new_session"] is True
+    assert kwargs["close_fds"] is True
 
 
 # --- the update handoff note ----------------------------------------------------
@@ -2092,17 +2085,20 @@ def test_rmtree_quiet_reports_a_partial_removal(tmp_path, monkeypatch):
     log a removal that did not happen."""
     tree = tmp_path / "tree"
     tree.mkdir()
-    keep = tree / "locked.bin"
+    # On POSIX, removing a file requires write permission on its parent
+    # directory: make a nested subdirectory read-only and deny chmod on it so
+    # removal leaves that entry behind.
+    locked_dir = tree / "locked"
+    locked_dir.mkdir()
+    keep = locked_dir / "locked.bin"
     gone = tree / "free.bin"
     keep.write_bytes(b"x")
     gone.write_bytes(b"y")
-    # A read-only file is what routes removal through the retry handler on
-    # Windows; denying the chmod retry leaves that one entry behind.
-    os.chmod(keep, stat.S_IREAD)
+    os.chmod(locked_dir, 0o500)
     real_chmod = os.chmod
 
     def deny_locked(path, *args, **kwargs):
-        if Path(path) == keep:
+        if Path(path) in (locked_dir, keep):
             raise PermissionError("locked")
         return real_chmod(path, *args, **kwargs)
 
@@ -2111,7 +2107,7 @@ def test_rmtree_quiet_reports_a_partial_removal(tmp_path, monkeypatch):
     assert pc._rmtree_quiet(tree) is False
     assert keep.is_file()
     assert not gone.exists()
-    real_chmod(keep, stat.S_IWRITE)
+    real_chmod(locked_dir, 0o700)
 
 
 def test_the_boot_exit_codes_stay_outside_the_updaters_contract():
@@ -2313,9 +2309,9 @@ def test_a_rolled_back_apply_leaves_the_boot_a_plain_consumption(
               "pid": 1234}
     record_path = live_data / pc.PENDING_UPDATE_FILE
     record_path.write_text(json.dumps(record), encoding="utf-8")
-    # The rename target already exists: the updater's app->.old rename
-    # fails like a real obstruction would.
+    # Non-empty directory blocks POSIX os.rename (empty dirs are atomically replaced).
     (tmp_path / "ShamsiTray.old").mkdir()
+    (tmp_path / "ShamsiTray.old" / "blocker").write_text("x", encoding="utf-8")
 
     order = []
     go_renames = threading.Event()

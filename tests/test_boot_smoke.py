@@ -72,9 +72,8 @@ def tray_boot(user_data):
 
 
 def remove_tray_event_filter(icon):
-    """Remove the tray's native event filter from the application object."""
-    from PySide6.QtCore import QCoreApplication
-    QCoreApplication.instance().removeNativeEventFilter(icon.event_filter)
+    """Stop the tray's Linux system event watcher."""
+    icon.event_watcher.stop()
 
 
 def test_boot_with_expired_pending_event_does_not_crash(user_data, monkeypatch):

@@ -202,29 +202,6 @@ def test_ordinary_window_stays_open_when_it_loses_activation(qtbot, monkeypatch)
     assert window.isVisible()
 
 
-def test_a_hidden_window_is_never_covered(qtbot, monkeypatch):
-    """The covered verdict is about what the user can see: a hidden window has
-    nothing behind it, and the tray click that follows must still close it."""
-    window = _visible_window(qtbot)
-    window.hide()
-    monkeypatch.setattr(base_window_module, "win32_covered_by_foreign",
-                        lambda hwnd: True)
-    assert window.is_covered_by_another_program() is False
-
-
-def test_a_visible_window_asks_win32_about_its_own_handle(qtbot, monkeypatch):
-    window = _visible_window(qtbot)
-    asked = []
-
-    def _covered(hwnd):
-        asked.append(hwnd)
-        return True
-
-    monkeypatch.setattr(base_window_module, "win32_covered_by_foreign", _covered)
-    assert window.is_covered_by_another_program() is True
-    assert asked == [int(window.winId())]
-
-
 def test_bring_to_front_raises_and_activates_without_moving(qtbot, monkeypatch):
     """The tray click's answer to a covered popup: the same window, forward -
     no geometry change, no rebuild (a rebuild would drop the editor's input)."""
@@ -283,37 +260,6 @@ def test_the_outside_click_dismisses_again_once_the_sub_window_is_gone(
     _lose_activation(window, monkeypatch)
 
     assert not window.isVisible()
-
-
-def test_the_hidden_icons_flyout_counts_as_the_tray_click(qtbot, monkeypatch):
-    """A tray icon in the overflow is reached through the flyout, and that press
-    is what dismisses the popup - the cursor sits on the flyout's chevron, never
-    over the icon. The icon's click that follows is the same reach, so it must
-    complete the toggle rather than reopen what the reach just closed."""
-    window = _visible_window(qtbot, pinned=False)
-    window.cursor_over_tray_probe = lambda: False
-    monkeypatch.setattr(base_window_module,
-                        "win32_foreground_is_tray_flyout", lambda: True)
-
-    _lose_activation(window, monkeypatch)
-
-    # It still closes like any outside click - an unpinned popup left visible
-    # and inactive would never be dismissed again.
-    assert not window.isVisible()
-    assert window.consume_outside_click_dismissal() is True
-
-
-def test_the_flyout_reach_holds_longer_than_a_single_click(qtbot, monkeypatch):
-    """Two presses - the flyout, then the icon inside it - take longer than one,
-    so a slow aim at the open flyout's icon is still the same gesture."""
-    window = _visible_window(qtbot, pinned=False)
-    window.cursor_over_tray_probe = lambda: False
-    monkeypatch.setattr(base_window_module,
-                        "win32_foreground_is_tray_flyout", lambda: True)
-    _lose_activation(window, monkeypatch)
-    window._outside_dismissed_at -= 4   # seconds since the flyout's press
-
-    assert window.consume_outside_click_dismissal() is True
 
 
 def test_a_press_on_the_icon_itself_gets_no_longer_window(qtbot, monkeypatch):

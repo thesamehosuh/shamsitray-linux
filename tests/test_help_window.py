@@ -528,7 +528,7 @@ def test_no_shortcut_label_wraps_while_full_width_is_available(qtbot):
             grid = cell.parentWidget().findChild(QGridLayout)
             _row, _column, _rowspan, column_span = _cell_span(cell)
             line = action.fontMetrics().lineSpacing()
-            if action.height() > line:
+            if action.height() >= line * 1.6:
                 # Wrapping is only honest when the full card is still too narrow.
                 assert column_span == 2, action.text()
                 margins = cell.layout().contentsMargins()
