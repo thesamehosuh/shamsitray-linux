@@ -2980,6 +2980,36 @@ def test_tray_menu_rows_read_actions_before_settings(tray):
     ]
 
 
+def test_tray_menu_actions_expose_dbus_text_and_checkable_state(tray):
+    """Linux StatusNotifierItem hosts export QAction text and checkable flags
+    over com.canonical.dbusmenu while in-app popups keep custom row widgets."""
+    menu = tray.contextMenu()
+    non_separators = [a for a in menu.actions() if not a.isSeparator()]
+    assert len(non_separators) == 12
+    assert all(a.text().strip() for a in non_separators)
+
+    by_text = {a.text(): a for a in non_separators}
+    for toggle_label in (
+        "راه اندازی همراه با سیستم",
+        "تقویم همیشه در بالا",
+        "صدای یادآوری",
+        "بررسی خودکار بروزرسانی",
+    ):
+        assert by_text[toggle_label].isCheckable() is True
+
+    # Triggering a checkable QAction (the D-Bus menu activation path) must
+    # toggle both the controller setting and the action's checked state.
+    top_action = by_text["تقویم همیشه در بالا"]
+    assert tray.always_on_top is False
+    assert top_action.isChecked() is False
+    top_action.trigger()
+    assert tray.always_on_top is True
+    assert top_action.isChecked() is True
+    top_action.trigger()
+    assert tray.always_on_top is False
+    assert top_action.isChecked() is False
+
+
 # --- always-on-top toggle -------------------------------------------------------------------
 
 def test_calendar_is_unpinned_by_default(tray):

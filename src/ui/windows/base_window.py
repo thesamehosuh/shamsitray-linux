@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from config import APP_CONFIG
 from utils.ui_helpers import FramelessDragMixin, HoverDriverMixin
+from ui.widgets.window_chrome import apply_skip_taskbar
 
 
 # How long a recorded dismissal still counts as the press half of the tray
@@ -134,6 +135,13 @@ class BaseFramelessWindow(HoverDriverMixin, FramelessDragMixin, QWidget):
             if self._always_on_top:
                 flags |= Qt.WindowType.WindowStaysOnTopHint
             self.setWindowFlags(flags)
+
+    def showEvent(self, event):
+        if not self.TASKBAR_ICON and not self._standalone_mode:
+            apply_skip_taskbar(self)
+        super().showEvent(event)
+        if not self.TASKBAR_ICON and not self._standalone_mode:
+            apply_skip_taskbar(self)
 
     def chain_tab_order(self, *widgets: QWidget) -> None:
         for first, second in zip(widgets, widgets[1:]):

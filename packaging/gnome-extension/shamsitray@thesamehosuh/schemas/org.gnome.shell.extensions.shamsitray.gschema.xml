@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.shamsitray" path="/org/gnome/shell/extensions/shamsitray/">
+    <key name="panel-position" type="s">
+      <default>'right'</default>
+      <summary>Top bar position</summary>
+      <description>Where to place the ShamsiTray icon in GNOME's top bar: 'left', 'center', or 'right'.</description>
+    </key>
+  </schema>
+</schemalist>

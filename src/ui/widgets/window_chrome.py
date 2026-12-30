@@ -7,8 +7,9 @@ close/minimize buttons and the Windows style tweak that restores native
 minimize/sysmenu behaviour on frameless top-level windows. Every tool window
 (date converter, tutorial, event manager, holiday viewer) reuses it from here.
 """
+import ctypes
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel
 
 from config import APP_CONFIG
@@ -18,6 +19,102 @@ from utils.ui_helpers import FocusRingButton, window_title_button_stylesheets
 logger = setup_logging(__name__)
 CLOSE_WINDOW_ACCESSIBLE_NAME = "بستن پنجره"
 MINIMIZE_WINDOW_ACCESSIBLE_NAME = "کوچک کردن پنجره"
+
+_X11_LIB = None
+_X11_TRIED = False
+
+
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [("l", ctypes.c_long * 5)]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data", _XClientMessageData),
+    ]
+
+
+def _load_x11():
+    global _X11_LIB, _X11_TRIED
+    if _X11_TRIED:
+        return _X11_LIB
+    _X11_TRIED = True
+    try:
+        lib = ctypes.CDLL("libX11.so.6")
+        lib.XOpenDisplay.restype = ctypes.c_void_p
+        lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        lib.XDefaultRootWindow.restype = ctypes.c_ulong
+        lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        lib.XInternAtom.restype = ctypes.c_ulong
+        lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        lib.XChangeProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+        ]
+        lib.XSendEvent.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p,
+        ]
+        lib.XFlush.argtypes = [ctypes.c_void_p]
+        lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        _X11_LIB = lib
+    except OSError:
+        _X11_LIB = None
+    return _X11_LIB
+
+
+def apply_skip_taskbar(window) -> None:
+    """Set _NET_WM_STATE_SKIP_TASKBAR and _NET_WM_STATE_SKIP_PAGER on X11/XWayland.
+
+    Qt 6's xcb backend sets _NET_WM_WINDOW_TYPE_UTILITY for Qt.WindowType.Tool
+    but leaves _NET_WM_STATE empty, causing KWin/Plasma and other Linux panels
+    to display a taskbar entry for popup windows like the calendar.
+    """
+    if QGuiApplication.platformName() != "xcb":
+        return
+    x11 = _load_x11()
+    if x11 is None:
+        return
+    try:
+        wid = int(window.winId())
+    except Exception:
+        return
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        return
+    try:
+        atom_state = x11.XInternAtom(dpy, b"_NET_WM_STATE", 0)
+        atom_skip_tb = x11.XInternAtom(dpy, b"_NET_WM_STATE_SKIP_TASKBAR", 0)
+        atom_skip_pg = x11.XInternAtom(dpy, b"_NET_WM_STATE_SKIP_PAGER", 0)
+        atoms = (ctypes.c_ulong * 2)(atom_skip_tb, atom_skip_pg)
+        # XA_ATOM = 4, PropModeAppend = 2
+        x11.XChangeProperty(dpy, wid, atom_state, 4, 32, 2, atoms, 2)
+
+        # Also notify an already-running EWMH window manager (e.g. KWin) via ClientMessage.
+        root = x11.XDefaultRootWindow(dpy)
+        ev = _XClientMessageEvent()
+        ev.type = 33  # ClientMessage
+        ev.window = wid
+        ev.message_type = atom_state
+        ev.format = 32
+        ev.data.l[0] = 1  # _NET_WM_STATE_ADD
+        ev.data.l[1] = atom_skip_tb
+        ev.data.l[2] = atom_skip_pg
+        ev.data.l[3] = 1  # normal application source
+        ev.data.l[4] = 0
+        # SubstructureRedirectMask | SubstructureNotifyMask = 0x180000
+        x11.XSendEvent(dpy, root, 0, 0x180000, ctypes.byref(ev))
+        x11.XFlush(dpy)
+    except Exception as e:
+        logger.debug(f"Could not set _NET_WM_STATE_SKIP_TASKBAR: {e}")
+    finally:
+        x11.XCloseDisplay(dpy)
 
 
 class WindowTitleBar(QHBoxLayout):

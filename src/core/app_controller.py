@@ -10,6 +10,7 @@ controller for the application. It manages:
 - Creating and managing the lifecycle of the main application windows (calendar, converter).
 - Handling system events like time changes and application activation.
 """
+import json
 import os
 import sys
 import time
@@ -19,14 +20,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 import jdatetime
-from PySide6.QtCore import (QEvent, QEventLoop, QRect, QTimer,
+from PySide6.QtCore import (QEvent, QEventLoop, QPoint, QRect, QTimer,
                             QUrl, Qt)
 from PySide6.QtGui import QCursor, QDesktopServices, QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from config import APP_CONFIG
 from core.event_service import EventService
-from core import portable_update
+from core import linux_updater, portable_update
 from portable_common import (AutostartBusyError, app_folder_in_temp,
                              autostart_run_lock, normalize_version,
                              version_fits_file_resource)
@@ -96,7 +97,8 @@ from utils.linux_theme import LinuxThemeBackend
 from utils.notification_sound import play_reminder_sound, prewarm_reminder_sound
 from utils.system_events import SystemEventWatcher
 from utils.ui_helpers import (center_on_screen, create_tray_pixmap,
-                              global_scrollbar_stylesheet, legible_on)
+                              effective_work_area, global_scrollbar_stylesheet,
+                              legible_on)
 
 if TYPE_CHECKING:
     from ui.windows.tutorial_window import TutorialWindow
@@ -398,6 +400,14 @@ class SystemTrayIcon(QSystemTrayIcon):
         # the first _apply_theme() pass, which reaches an open bubble.
         self._download_bubble = None
         self._download_progress = (0, 0)
+        self._bridge_socket_path = ""
+        self._bridge_icon_seq = 0
+        self._bridge_icon_path: Optional[Path] = None
+        self._last_bridge_anchor_rect: Optional[QRect] = None
+        self._sni_host = None
+        self._last_tray_pixmap = None
+        self._last_tray_day_text = ""
+        self._last_tray_tooltip = ""
 
         self._load_settings()
         self._validate_and_apply_startup_setting()
@@ -1216,7 +1226,7 @@ class SystemTrayIcon(QSystemTrayIcon):
         if screen is None:
             logger.error("No screen available; leaving the download bubble unpositioned.")
             return
-        work = screen.availableGeometry()
+        work = effective_work_area(screen)
         x = max(work.left(), work.right() - bubble.width() - DOWNLOAD_BUBBLE_EDGE_GAP_PX)
         x = min(x, work.right() - bubble.width())
         y = max(work.top(), work.bottom() - bubble.height() - DOWNLOAD_BUBBLE_EDGE_GAP_PX)
@@ -1302,7 +1312,20 @@ class SystemTrayIcon(QSystemTrayIcon):
             screen=self._tray_screen())
         if run_requested:
             logger.info(f"Launching installer {path}")
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            if linux_updater.is_linux_installer_artifact(path):
+                ok, detail = linux_updater.apply_linux_installer(path)
+                if not ok:
+                    ConfirmDialog.notify(
+                        None,
+                        "بروزرسانی اعمال نشد.",
+                        "اجرای بسته بروزرسانی ناموفق بود.",
+                        detail=detail,
+                        danger=True,
+                        glyph=APP_CONFIG.FAS.FA_CIRCLE_EXCLAMATION,
+                        screen=self._tray_screen(),
+                    )
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
         else:
             logger.info(f"Installer saved to {path}")
 
@@ -2420,7 +2443,7 @@ class SystemTrayIcon(QSystemTrayIcon):
         if screen is None:
             logger.error("No screen available; leaving the reminder card unpositioned.")
             return
-        work = screen.availableGeometry()
+        work = effective_work_area(screen)
         x = max(work.left(), work.right() - width - REMINDER_CARD_EDGE_GAP_PX)
         x = min(x, work.right() - width)
         y = max(work.top(), work.bottom() - height - REMINDER_CARD_EDGE_GAP_PX)
@@ -2540,7 +2563,80 @@ class SystemTrayIcon(QSystemTrayIcon):
             for _key, entry in day_events:
                 tooltip_lines.extend(str(entry.get("text", "")).split('\n'))
 
-        self.setToolTip(self._fit_tooltip(tooltip_lines))
+        tooltip = self._fit_tooltip(tooltip_lines)
+        self.setToolTip(tooltip)
+        self._last_tray_pixmap = pixmap
+        self._last_tray_day_text = day_str_persian
+        self._last_tray_tooltip = tooltip
+        self._write_tray_bridge_state(active=True)
+        if self._sni_host is not None:
+            self._sni_host.update_icon_and_tooltip(pixmap, tooltip)
+
+    def attach_sni_host(self, host) -> None:
+        """Attach a native StatusNotifierItem D-Bus host (KDE, XFCE, etc.)."""
+        self._sni_host = host
+        host.activated.connect(self._on_sni_activated)
+        host.context_menu_requested.connect(self._on_sni_context_menu)
+        if self._last_tray_pixmap is not None:
+            host.update_icon_and_tooltip(self._last_tray_pixmap, self._last_tray_tooltip)
+
+    def _on_sni_activated(self, x: int, y: int) -> None:
+        anchor = QRect(x, y, 1, 1) if (x > 0 or y > 0) else None
+        self.toggle_calendar(anchor_rect=anchor)
+
+    def _on_sni_context_menu(self, x: int, y: int) -> None:
+        anchor = QRect(x, y, 1, 1) if (x > 0 or y > 0) else None
+        self.show_tray_menu(anchor_rect=anchor)
+
+    def set_tray_bridge_socket(self, socket_path: str) -> None:
+        """Record the IPC socket path for native desktop shell bridges (e.g. GNOME)."""
+        self._bridge_socket_path = socket_path or ""
+        self._write_tray_bridge_state(active=True)
+
+    def clear_tray_bridge_state(self) -> None:
+        """Mark the tray bridge inactive on quit so the top-bar badge hides cleanly."""
+        self._write_tray_bridge_state(active=False)
+
+    def _write_tray_bridge_state(self, *, active: bool) -> None:
+        """Atomically export the current tray icon PNG & metadata for GNOME Shell."""
+        if not self._bridge_socket_path:
+            return
+        try:
+            data_dir = APP_CONFIG.USER_DATA_DIR
+            data_dir.mkdir(parents=True, exist_ok=True)
+            icon_path_str = str(self._bridge_icon_path) if self._bridge_icon_path else ""
+            if active and self._last_tray_pixmap is not None and not self._last_tray_pixmap.isNull():
+                self._bridge_icon_seq += 1
+                new_icon = data_dir / f"tray_icon_{self._bridge_icon_seq}.png"
+                tmp_icon = data_dir / f".tray_icon_{self._bridge_icon_seq}.tmp.png"
+                if self._last_tray_pixmap.save(str(tmp_icon), "PNG"):
+                    os.replace(tmp_icon, new_icon)
+                    old_icon = self._bridge_icon_path
+                    self._bridge_icon_path = new_icon
+                    icon_path_str = str(new_icon)
+                    if old_icon is not None and old_icon != new_icon:
+                        try:
+                            old_icon.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                else:
+                    try:
+                        tmp_icon.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            state_path = data_dir / "tray_state.json"
+            tmp_state = data_dir / ".tray_state.tmp.json"
+            payload = {
+                "active": bool(active),
+                "socket": self._bridge_socket_path,
+                "icon": icon_path_str,
+                "day_text": self._last_tray_day_text,
+                "tooltip": self._last_tray_tooltip,
+            }
+            tmp_state.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_state, state_path)
+        except OSError as e:
+            logger.debug(f"Could not update GNOME tray bridge state: {e}")
 
     @staticmethod
     def _fit_tooltip(lines: list) -> str:
@@ -2604,31 +2700,45 @@ class SystemTrayIcon(QSystemTrayIcon):
         if checked:
             prewarm_reminder_sound()
 
-    def on_tray_icon_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            # Toggle the whole calendar. Any open event editor is a child of
-            # the calendar (and hideEvent dismisses it), so a tray click must
-            # never just close the editor and leave the calendar up.
-            if self.calendar_widget.isVisible():
-                if self.calendar_widget.is_covered_by_another_program():
-                    # A popup behind another program reads as closed, and the
-                    # click that follows is the user looking for it: bring it
-                    # back instead of throwing away what it holds.
-                    self.calendar_widget.bring_to_front()
-                    return
-                self.calendar_widget.hide()
-            elif self._tray_click_dismissed_the_popup():
-                # The press half of this very click already dismissed the
-                # unpinned popup; its release completes the toggle instead of
-                # reopening what the same click just closed.
-                pass
+    def toggle_calendar(self, anchor_rect: Optional[QRect] = None):
+        """Show, raise, or hide the calendar popup."""
+        if anchor_rect is not None and anchor_rect.isValid() and anchor_rect.width() > 0:
+            self._last_bridge_anchor_rect = QRect(anchor_rect)
+        if self.calendar_widget.isVisible():
+            if self.calendar_widget.is_covered_by_another_program():
+                self.calendar_widget.bring_to_front()
+                return
+            self.calendar_widget.hide()
+        elif self._tray_click_dismissed_the_popup():
+            pass
+        else:
+            if anchor_rect is not None:
+                self.show_calendar(anchor_rect=anchor_rect)
             else:
                 self.show_calendar()
 
+    def on_tray_icon_activated(self, reason):
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+            QSystemTrayIcon.ActivationReason.MiddleClick,
+        ):
+            # Toggle the whole calendar. GNOME AppIndicator delivers Activate
+            # on double-click and SecondaryActivate on middle-click, while
+            # KDE/XFCE/Waybar deliver Trigger on single left-click.
+            self.toggle_calendar()
+
     def _cursor_is_over_tray(self) -> bool:
-        """Whether the cursor is over the tray icon right now - an unknown tray
-        geometry counts as over the icon, the way it always has."""
+        """Whether the cursor is over the tray icon right now.
+
+        Uses Qt's own tray geometry when valid, falling back to the last known
+        native GNOME bridge icon rect (so dismissing the calendar away from the
+        top-bar icon never swallows the next single click on the icon)."""
         tray_geometry = self.geometry()
+        if tray_geometry.isValid() and tray_geometry.width() > 0 and tray_geometry.height() > 0:
+            return tray_geometry.contains(QCursor.pos())
+        if self._last_bridge_anchor_rect is not None and self._last_bridge_anchor_rect.isValid():
+            return self._last_bridge_anchor_rect.adjusted(-4, -4, 4, 4).contains(QCursor.pos())
         return not tray_geometry.isValid() or tray_geometry.contains(QCursor.pos())
 
     def _tray_click_dismissed_the_popup(self) -> bool:
@@ -2646,7 +2756,7 @@ class SystemTrayIcon(QSystemTrayIcon):
         """
         return self.calendar_widget.consume_outside_click_dismissal()
 
-    def show_calendar(self):
+    def show_calendar(self, anchor_rect: Optional[QRect] = None):
         # Every open starts on today. The month a previous open was browsing is
         # not a preference: the popup is a flyout that a stray click elsewhere
         # closes, so reopening where the user left off looks like the calendar
@@ -2657,7 +2767,11 @@ class SystemTrayIcon(QSystemTrayIcon):
 
         # Position on the monitor that actually hosts the tray icon (not blindly
         # the primary), and guard the no-screen case (RDP disconnect).
-        tray_geom = self.geometry()
+        tray_geom = (
+            anchor_rect
+            if anchor_rect is not None and anchor_rect.isValid() and anchor_rect.width() > 0
+            else self.geometry()
+        )
         screen = QApplication.screenAt(tray_geom.center()) if tray_geom.isValid() else None
         if screen is None:
             screen = QApplication.primaryScreen()
@@ -2669,35 +2783,120 @@ class SystemTrayIcon(QSystemTrayIcon):
             self.calendar_widget.show()
             self._yield_reminder_card_to_calendar()
             return
-        screen_geo = screen.availableGeometry()
+        screen_geo = effective_work_area(screen)
+        full_geo = screen.geometry()
         widget_size = self.calendar_widget.size()
         if self.standalone_mode:
             x = screen_geo.center().x() - widget_size.width() // 2
             y = screen_geo.center().y() - widget_size.height() // 2
         else:
-            x = screen_geo.right() - widget_size.width() - 10
-            y = screen_geo.bottom() - widget_size.height() - 12
+            right_inset = full_geo.right() - screen_geo.right()
+            left_inset = screen_geo.left() - full_geo.left()
+            top_inset = screen_geo.top() - full_geo.top()
+            cursor = QCursor.pos()
+            cursor_on_screen = full_geo.contains(cursor) and (cursor.x() != 0 or cursor.y() != 0)
+
             has_real_tray_geom = (
                 tray_geom.isValid()
                 and tray_geom.width() > 0
                 and tray_geom.height() > 0
             )
             if has_real_tray_geom:
-                x = tray_geom.center().x() - widget_size.width() // 2
-                # Linux panels sit at the top on GNOME/XFCE/Waybar-top and at the
-                # bottom on KDE/Cinnamon/Waybar-bottom: open below a top bar and
-                # above a bottom bar.
-                if tray_geom.center().y() < screen_geo.center().y():
+                if tray_geom.left() >= screen_geo.right() - 8 and right_inset > 0:
+                    # Vertical right panel
+                    x = screen_geo.right() - widget_size.width() - 8
+                    y = tray_geom.center().y() - widget_size.height() // 2
+                elif tray_geom.right() <= screen_geo.left() + 8 and left_inset > 0:
+                    # Vertical left panel
+                    x = screen_geo.left() + 8
+                    y = tray_geom.center().y() - widget_size.height() // 2
+                elif tray_geom.center().y() < screen_geo.center().y():
+                    # Top panel (GNOME / XFCE top / Waybar top)
+                    x = tray_geom.center().x() - widget_size.width() // 2
                     y = tray_geom.bottom() + 6
                 else:
+                    # Bottom panel (KDE bottom / Cinnamon / MATE)
+                    x = tray_geom.center().x() - widget_size.width() // 2
                     y = tray_geom.top() - widget_size.height() - 6
-                x = max(screen_geo.left(), min(x, screen_geo.right() - widget_size.width()))
-                y = max(screen_geo.top(), min(y, screen_geo.bottom() - widget_size.height()))
+            elif right_inset > 0:
+                # Vertical right panel (e.g. KDE right panel)
+                x = screen_geo.right() - widget_size.width() - 10
+                y = (
+                    cursor.y() - widget_size.height() // 2
+                    if cursor_on_screen
+                    else screen_geo.bottom() - widget_size.height() - 12
+                )
+            elif left_inset > 0:
+                # Vertical left panel
+                x = screen_geo.left() + 10
+                y = (
+                    cursor.y() - widget_size.height() // 2
+                    if cursor_on_screen
+                    else screen_geo.bottom() - widget_size.height() - 12
+                )
+            elif top_inset > 0:
+                # Horizontal top panel
+                x = (
+                    cursor.x() - widget_size.width() // 2
+                    if cursor_on_screen
+                    else screen_geo.right() - widget_size.width() - 10
+                )
+                y = screen_geo.top() + 8
+            else:
+                # Horizontal bottom panel (or unknown fallback)
+                x = screen_geo.right() - widget_size.width() - 10
+                y = screen_geo.bottom() - widget_size.height() - 12
+
+            x = max(screen_geo.left() + 8, min(x, screen_geo.right() - widget_size.width() - 8))
+            y = max(screen_geo.top() + 8, min(y, screen_geo.bottom() - widget_size.height() - 8))
         self.calendar_widget.move(int(x), int(y))
         self.calendar_widget.show()
         self.calendar_widget.raise_()
         self.calendar_widget.activateWindow()
         self._yield_reminder_card_to_calendar()
+
+    def show_tray_menu(self, anchor_rect: Optional[QRect] = None) -> None:
+        """Open ShamsiTray's themed, centered Vazirmatn TrayMenu near anchor_rect."""
+        if anchor_rect is not None and anchor_rect.isValid() and anchor_rect.width() > 0:
+            self._last_bridge_anchor_rect = QRect(anchor_rect)
+        menu = self.contextMenu()
+        if menu is None:
+            return
+        if menu.isVisible():
+            menu.close()
+            return
+        hint = menu.sizeHint()
+        if anchor_rect is not None and anchor_rect.isValid() and anchor_rect.width() > 0:
+            screen = QApplication.screenAt(anchor_rect.center()) or QApplication.primaryScreen()
+            avail = effective_work_area(screen) if screen else QRect(0, 0, 1920, 1080)
+            full = screen.geometry() if screen else avail
+            right_inset = full.right() - avail.right()
+            left_inset = avail.left() - full.left()
+            if anchor_rect.left() >= avail.right() - 8 and right_inset > 0:
+                x = avail.right() - hint.width() - 8
+                y = anchor_rect.center().y() - hint.height() // 2
+            elif anchor_rect.right() <= avail.left() + 8 and left_inset > 0:
+                x = avail.left() + 8
+                y = anchor_rect.center().y() - hint.height() // 2
+            elif anchor_rect.center().y() < avail.center().y():
+                x = anchor_rect.center().x() - hint.width() // 2
+                y = anchor_rect.bottom() + 6
+            else:
+                x = anchor_rect.center().x() - hint.width() // 2
+                y = anchor_rect.top() - hint.height() - 6
+            x = max(avail.left() + 8, min(x, avail.right() - hint.width() - 8))
+            y = max(avail.top() + 8, min(y, avail.bottom() - hint.height() - 8))
+            pos = QPoint(int(x), int(y))
+        else:
+            cursor = QCursor.pos()
+            screen = QApplication.screenAt(cursor) or QApplication.primaryScreen()
+            avail = effective_work_area(screen) if screen else QRect(0, 0, 1920, 1080)
+            x = max(avail.left() + 8, min(cursor.x() - hint.width() // 2, avail.right() - hint.width() - 8))
+            y = max(avail.top() + 8, min(cursor.y() - hint.height() // 2, avail.bottom() - hint.height() - 8))
+            pos = QPoint(int(x), int(y))
+        menu.popup(pos)
+        menu.raise_()
+        menu.activateWindow()
 
     def _open_standalone_menu(self, global_pos) -> None:
         """Show the full tray menu anchored to the calendar's standalone menu button."""

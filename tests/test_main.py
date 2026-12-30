@@ -152,6 +152,8 @@ def stubbed(monkeypatch, tmp_path):
     monkeypatch.setattr(main_module, "load_fonts", lambda: None)
     monkeypatch.setattr(main_module, "_start_wakeup_server", lambda tray: None)
     monkeypatch.setattr(main_module, "_signal_running_instance", lambda: False)
+    monkeypatch.setattr(main_module, "_is_gnome_extension_active", lambda: False)
+    monkeypatch.setattr(main_module, "is_sni_watcher_available", lambda: False)
 
     notifies = []
     monkeypatch.setattr(main_module.ConfirmDialog, "notify",
@@ -378,6 +380,7 @@ def test_main_without_tray_opens_standalone_window(stubbed, monkeypatch):
     assert stubbed.trays[0].standalone_mode is True
     assert stubbed.trays[0].calendar_shown is True
     assert stubbed.apps[0].quit_on_last_window_closed is True
+    assert stubbed.tutorials == []  # standalone mode must not stack tutorial over calendar
 
 
 def test_main_single_instance_shows_themed_notice(stubbed, monkeypatch):

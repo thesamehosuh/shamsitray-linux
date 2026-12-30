@@ -13,10 +13,15 @@ import shutil
 import subprocess
 import sys
 
-from PySide6.QtCore import QLockFile, Qt
+from PySide6.QtCore import QLockFile, QRect, Qt
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+try:
+    from PySide6.QtDBus import QDBusConnection
+except ImportError:  # pragma: no cover - optional Qt module
+    QDBusConnection = None
 
 from config import APP_CONFIG
 from portable_common import (ALREADY_RUNNING_EXIT, HANDOFF_FAILED_EXIT,
@@ -30,6 +35,7 @@ from utils.asset_loader import verify_assets, load_fonts
 from utils.date_utils import to_persian_digits
 from utils.json_settings import JsonSettings
 from utils.logger import install_qt_message_handler, setup_logging
+from utils.sni_tray import SniTrayHost, is_sni_watcher_available
 from utils.stylesheet_guard import install_stylesheet_guard
 from core.app_controller import SystemTrayIcon
 from core.update_checker import (clear_applied_installer,
@@ -67,8 +73,48 @@ def _signal_running_instance() -> bool:
     return True
 
 
+GNOME_EXTENSION_DBUS_NAME = "io.github.thesamehosuh.ShamsiTrayGnome"
+
+
+def _is_gnome_extension_active() -> bool:
+    """True when ShamsiTray's native GNOME Shell indicator extension is active."""
+    if QDBusConnection is None:
+        return False
+    try:
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return False
+        iface = bus.interface()
+        return bool(iface is not None and iface.isServiceRegistered(GNOME_EXTENSION_DBUS_NAME).value())
+    except Exception:
+        return False
+
+
+def _parse_ipc_rect(parts: list[str]):
+    if len(parts) < 5:
+        return None
+    try:
+        x, y, w, h = (int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4]))
+    except ValueError:
+        return None
+    return QRect(x, y, w, h) if w > 0 and h > 0 else None
+
+
+def _dispatch_ipc_command(tray_icon: SystemTrayIcon, raw: str) -> None:
+    line = raw.strip().splitlines()[0] if raw.strip() else "SHOW"
+    parts = line.split()
+    cmd = parts[0].upper() if parts else "SHOW"
+    rect = _parse_ipc_rect(parts)
+    if cmd == "TOGGLE_CALENDAR":
+        tray_icon.toggle_calendar(anchor_rect=rect)
+    elif cmd == "SHOW_MENU":
+        tray_icon.show_tray_menu(anchor_rect=rect)
+    else:
+        tray_icon.show_calendar(anchor_rect=rect)
+
+
 def _start_wakeup_server(tray_icon: SystemTrayIcon) -> QLocalServer:
-    """Listen for second-instance launch pings so re-launching opens the calendar."""
+    """Listen for second-instance launch pings and GNOME Shell bridge commands."""
     name = _ipc_server_name()
     QLocalServer.removeServer(name)
     server = QLocalServer(tray_icon)
@@ -76,11 +122,14 @@ def _start_wakeup_server(tray_icon: SystemTrayIcon) -> QLocalServer:
     def _on_connection():
         while server.hasPendingConnections():
             conn = server.nextPendingConnection()
-            if conn is not None:
-                conn.readAll()
-                conn.disconnectFromServer()
-                conn.deleteLater()
-            tray_icon.show_calendar()
+            if conn is None:
+                continue
+            if not conn.bytesAvailable():
+                conn.waitForReadyRead(100)
+            payload = bytes(conn.readAll()).decode("utf-8", errors="ignore")
+            conn.disconnectFromServer()
+            conn.deleteLater()
+            _dispatch_ipc_command(tray_icon, payload)
 
     server.newConnection.connect(_on_connection)
     if not server.listen(name):
@@ -214,9 +263,21 @@ def _ensure_qapp(app):
     """
     if app is not None:
         return app
+    # Prefer X11 / XWayland (xcb) when DISPLAY is present and the caller did not
+    # pick a platform explicitly: Qt.WindowType.Tool then sets
+    # _NET_WM_STATE_SKIP_TASKBAR (no dock icon for the calendar popup) and
+    # explicit popup positioning below the top/bottom panel works accurately.
+    if not os.environ.get("QT_QPA_PLATFORM") and os.environ.get("DISPLAY"):
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    # Use Qt's neutral Fusion style across all Linux DEs: KDE's Breeze/Kvantum
+    # styles override QComboBox QAbstractItemView::item:selected highlights
+    # with the system blue and break centered combo alignment, whereas Fusion
+    # honors ShamsiTray's theme palettes and accent colors faithfully.
+    if hasattr(app, "setStyle"):
+        app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)
 
     # One seam for the styling churn, installed before any widget exists so
@@ -565,14 +626,15 @@ def main():
 
     app.setFont(QFont(APP_CONFIG.FONT_FAMILY, 10))
 
-    tray_available = QSystemTrayIcon.isSystemTrayAvailable()
+    gnome_ext_active = _is_gnome_extension_active()
+    tray_available = gnome_ext_active or QSystemTrayIcon.isSystemTrayAvailable()
     force_window = WINDOW_FLAG in sys.argv
     show_on_start = SHOW_FLAG in sys.argv
     standalone_mode = force_window or not tray_available
     if not tray_available:
         logger.info(
             "No system tray detected (common on vanilla GNOME without an "
-            "AppIndicator extension); launching in standalone window mode."
+            "AppIndicator or ShamsiTray GNOME extension); launching in standalone window mode."
         )
 
     settings = JsonSettings()
@@ -617,15 +679,43 @@ def main():
                                launched_by_updater=launched_by_updater,
                                standalone_mode=standalone_mode)
     if not standalone_mode:
-        tray_icon.show()
-        logger.info("System tray icon initialized")
+        if gnome_ext_active:
+            logger.info("Native GNOME Shell ShamsiTray extension active; hiding duplicate QSystemTrayIcon")
+        else:
+            desktop_lc = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+            sni_started = False
+            if (
+                "gnome" not in desktop_lc
+                and hasattr(tray_icon, "attach_sni_host")
+                and is_sni_watcher_available()
+            ):
+                sni_host = SniTrayHost(APP_CONFIG.USER_DATA_DIR / "tray_icons", parent=tray_icon)
+                if sni_host.start(
+                    initial_pixmap=getattr(tray_icon, "_last_tray_pixmap", None),
+                    initial_tooltip=getattr(tray_icon, "_last_tray_tooltip", ""),
+                ):
+                    tray_icon.attach_sni_host(sni_host)
+                    if hasattr(app, "aboutToQuit"):
+                        app.aboutToQuit.connect(sni_host.stop)
+                    sni_started = True
+                    logger.info("Native StatusNotifierItem D-Bus tray host initialized")
+            if not sni_started:
+                tray_icon.show()
+                logger.info("System tray icon initialized")
         if show_on_start:
             tray_icon.show_calendar()
     else:
         app.setQuitOnLastWindowClosed(True)
         tray_icon.show_calendar()
         logger.info("Standalone calendar window initialized")
-    _start_wakeup_server(tray_icon)
+    server = _start_wakeup_server(tray_icon)
+    if (server is not None
+            and hasattr(server, "fullServerName")
+            and server.fullServerName()
+            and hasattr(tray_icon, "set_tray_bridge_socket")):
+        tray_icon.set_tray_bridge_socket(server.fullServerName())
+        if hasattr(app, "aboutToQuit"):
+            app.aboutToQuit.connect(tray_icon.clear_tray_bridge_state)
     if ready_token is not None:
         if signal_update_ready(ready_token):
             logger.info("Signaled updater readiness.")
@@ -761,7 +851,8 @@ def main():
         settings.setValue(APP_CONFIG.LAST_RUN_VERSION_SETTING_KEY,
                           APP_CONFIG.APP_VERSION)
 
-    if not settings.value(APP_CONFIG.TUTORIAL_SHOWN_SETTING_KEY, False, type=bool):
+    if (not standalone_mode
+            and not settings.value(APP_CONFIG.TUTORIAL_SHOWN_SETTING_KEY, False, type=bool)):
         logger.info("First run detected: Showing tutorial window")
 
         tutorial = TutorialWindow()

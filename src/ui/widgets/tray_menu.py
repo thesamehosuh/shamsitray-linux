@@ -8,10 +8,10 @@ controller shows (row order, separators, the checkbox rows and the
 It sits beside the row widgets in menu_widgets.py, while the state those
 rows drive keeps its controller-side owner (the ``_toggle_*`` callbacks).
 
-The builder reaches the controller's own methods - including the private
-toggles - by design: it is the composition layer for exactly those
-callbacks, the same localized reach the event manager takes on controller
-state through ``event_service``.
+Every QWidgetAction also sets standard QAction text and checkable state so
+Linux D-Bus tray hosts (GNOME AppIndicator, KDE Plasma, Waybar, XFCE) render
+proper localized labels and checkboxes via ``com.canonical.dbusmenu`` while
+in-app Qt popups (standalone window mode) keep the custom row widgets.
 """
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidgetAction
@@ -21,17 +21,10 @@ from ui.widgets.menu_widgets import MenuActionWidget, TrayMenu
 
 
 def close_menu_then(tray, callback):
-    """Close the popup menu, then run callback once it has fully dismissed.
-    Windows refuses to show modal dialogs (e.g. native file dialogs) while a
-    popup menu is still tracking, so dialogs must be opened after the close."""
+    """Close the popup menu, then run callback once it has fully dismissed."""
     menu = tray.contextMenu()
     if menu:
         menu.close()
-    # A child timer, not a static singleShot: the deferral dies with the tray
-    # instead of opening a dialog inside some later event loop. The callback
-    # is parked on the tray and the slot is that tray's own bound method -
-    # the receiver-aware deferral shape (CalendarDayCell._emit_after_menu_close
-    # documents the rule).
     tray._menu_deferral_payload = callback
     timer = QTimer(tray)
     timer.setSingleShot(True)
@@ -42,6 +35,10 @@ def close_menu_then(tray, callback):
 
 def add_menu_action(tray, menu, text, slot):
     action = QWidgetAction(menu)
+    # Standard QAction text is required by Qt's D-Bus menu exporter
+    # (StatusNotifierItem / GNOME AppIndicator / KDE / Waybar), which ignores
+    # QWidgetAction.defaultWidget() and reads action.text() directly.
+    action.setText(text)
     widget = MenuActionWidget(text, parent=menu)
     widget.activate_on_release = True
     widget.triggered.connect(slot)
@@ -50,13 +47,37 @@ def add_menu_action(tray, menu, text, slot):
     menu.addAction(action)
 
 
-def add_theme_gallery_action(tray, menu):
-    """The gallery row: opens the theme browser.
+def _add_checkbox_action(menu, text, initial_checked, handler, state_source=None):
+    checked = bool(initial_checked)
+    action = QWidgetAction(menu)
+    action.setText(text)
+    action.setCheckable(True)
+    action.setChecked(checked)
+    widget = IconCheckboxActionWidget(
+        text, checked, parent=menu, state_source=state_source
+    )
+    action.setProperty("keepMenuOpen", True)
 
-    The full theme catalogue is browsable with the live calendar preview
-    beside it - the one place a theme is picked now that the old
-    system/light/dark cycle row is retired.
-    """
+    def _on_widget_toggled(new_state: bool):
+        handler(new_state)
+        final_state = bool(state_source()) if state_source is not None else widget.isChecked()
+        if action.isChecked() != final_state:
+            action.setChecked(final_state)
+
+    def _on_action_triggered(_checked: bool = False):
+        widget.toggle()
+        if action.isChecked() != widget.isChecked():
+            action.setChecked(widget.isChecked())
+
+    widget.toggled.connect(_on_widget_toggled)
+    action.triggered.connect(_on_action_triggered)
+    action.setDefaultWidget(widget)
+    menu.addAction(action)
+    return action
+
+
+def add_theme_gallery_action(tray, menu):
+    """The gallery row: opens the theme browser."""
     add_menu_action(tray, menu, "تم‌ها",
                     lambda: close_menu_then(tray, tray._open_theme_gallery))
 
@@ -68,68 +89,48 @@ def add_help_action(tray, menu):
 
 
 def add_startup_action(tray, menu):
-    action = QWidgetAction(menu)
     # Re-reads the application setting after the handler runs, so a failed
     # XDG autostart write leaves the tick showing what is actually true.
-    widget = IconCheckboxActionWidget("راه اندازی همراه با سیستم", tray.is_open_at_login,
-                                      parent=menu,
-                                      state_source=lambda: tray.is_open_at_login)
-    action.setProperty("keepMenuOpen", True)
-    widget.toggled.connect(tray._toggle_open_at_boot)
-    action.triggered.connect(widget.toggle)
-    action.setDefaultWidget(widget)
-    menu.addAction(action)
+    _add_checkbox_action(
+        menu,
+        "راه اندازی همراه با سیستم",
+        tray.is_open_at_login,
+        tray._toggle_open_at_boot,
+        state_source=lambda: tray.is_open_at_login,
+    )
 
 
 def add_always_on_top_action(tray, menu):
-    action = QWidgetAction(menu)
-    widget = IconCheckboxActionWidget("تقویم همیشه در بالا", tray.always_on_top, parent=menu)
-    action.setProperty("keepMenuOpen", True)
-    widget.toggled.connect(tray._toggle_always_on_top)
-    action.triggered.connect(widget.toggle)
-    action.setDefaultWidget(widget)
-    menu.addAction(action)
+    _add_checkbox_action(
+        menu,
+        "تقویم همیشه در بالا",
+        tray.always_on_top,
+        tray._toggle_always_on_top,
+    )
 
 
 def add_reminder_sound_action(tray, menu):
-    """The tray toggle for the reminder card's ping.
-
-    The sound itself is Windows' own notification scheme
-    (utils/notification_sound.py), so this row is the one off switch. Like
-    the other checkbox rows, the widget keeps the menu open on click and
-    paints its own new state.
-    """
-    action = QWidgetAction(menu)
-    widget = IconCheckboxActionWidget("صدای یادآوری", tray._reminder_sound_enabled(), parent=menu)
-    action.setProperty("keepMenuOpen", True)
-    widget.toggled.connect(tray._toggle_reminder_sound)
-    action.triggered.connect(widget.toggle)
-    action.setDefaultWidget(widget)
-    menu.addAction(action)
+    """The tray toggle for the reminder card's ping."""
+    _add_checkbox_action(
+        menu,
+        "صدای یادآوری",
+        tray._reminder_sound_enabled(),
+        tray._toggle_reminder_sound,
+    )
 
 
 def add_auto_check_action(tray, menu):
-    """The tray toggle for the automatic update check.
-
-    The row sits right above the manual «بررسی بروزرسانی» action it
-    complements. Like the other checkbox rows, the widget keeps the menu
-    open on click and paints its own new state.
-    """
-    action = QWidgetAction(menu)
-    widget = IconCheckboxActionWidget("بررسی خودکار بروزرسانی", tray._auto_check_enabled(), parent=menu)
-    action.setProperty("keepMenuOpen", True)
-    widget.toggled.connect(tray._toggle_auto_update_check)
-    action.triggered.connect(widget.toggle)
-    action.setDefaultWidget(widget)
-    menu.addAction(action)
+    """The tray toggle for the automatic update check."""
+    _add_checkbox_action(
+        menu,
+        "بررسی خودکار بروزرسانی",
+        tray._auto_check_enabled(),
+        tray._toggle_auto_update_check,
+    )
 
 
 def build_tray_menu(tray):
-    """Compose the tray context menu; row order and separators live here.
-    The reading order is deliberate - opener rows, then the settings block and
-    the update check, then the manual and exit last - and pinned verbatim by
-    test_app_controller. The manual sits beside Exit rather than in the opener
-    run: the top block is the tools, and a reference door is not one."""
+    """Compose the tray context menu; row order and separators live here."""
     menu = TrayMenu()
     add_menu_action(tray, menu, "تبدیل تاریخ",
                     lambda: close_menu_then(tray, tray._open_date_converter))
