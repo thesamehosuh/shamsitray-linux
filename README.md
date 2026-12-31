@@ -12,7 +12,7 @@
 </h1>
 
 <div align="center">
-A lightweight Persian (Jalali/Shamsi) calendar app for Linux (Wayland & X11) that lives in your system tray — and gracefully falls back to a standalone desktop window on environments without a tray (such as vanilla GNOME).
+A lightweight Persian (Jalali/Shamsi) calendar app for Linux (Wayland & X11) that lives in your system tray.
 
 <br>
 
