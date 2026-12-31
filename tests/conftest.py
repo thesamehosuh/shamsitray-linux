@@ -8,16 +8,59 @@ Shared pytest fixtures
   holidays.json, logs) into a temp directory for every test that needs them.
 - Boots a real SystemTrayIcon for controller-level tests.
 """
+import atexit
 import logging
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
-# Must happen before anything imports PySide6 / constructs a QApplication.
+
+def _pin_grayscale_font_rendering():
+    """Force grayscale glyph antialiasing for this test process on Linux.
+
+    The pixel-exact paint tests compare a widget's own paint against a
+    reference drawn into a QImage, and the clock-digit scanner only counts
+    near-grey ink. Hosts whose fontconfig enables LCD subpixel antialiasing
+    (the GitHub Ubuntu runner does) paint coloured fringes on the widget
+    side, so those byte comparisons and ink scans fail there while passing
+    on a grayscale desktop. Wrapping the active fontconfig with an explicit
+    ``rgba=none`` makes every machine render the same way. Windows has no
+    fontconfig and needs none of this.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    base = os.environ.get("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")
+    if not Path(base).is_file():
+        return
+    config_dir = tempfile.mkdtemp(prefix="shamsitray-fontconfig-")
+    atexit.register(shutil.rmtree, config_dir, True)
+    config = Path(config_dir) / "fonts.conf"
+    escaped = base.replace("&", "&amp;").replace('"', "&quot;")
+    config.write_text(
+        '<?xml version="1.0"?>\n'
+        '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n'
+        "<fontconfig>\n"
+        f'  <include ignore_missing="yes">{escaped}</include>\n'
+        '  <match target="font">\n'
+        '    <edit name="antialias" mode="assign"><bool>true</bool></edit>\n'
+        '    <edit name="rgba" mode="assign"><const>none</const></edit>\n'
+        '    <edit name="lcdfilter" mode="assign"><const>none</const></edit>\n'
+        "  </match>\n"
+        "</fontconfig>\n"
+    )
+    os.environ["FONTCONFIG_FILE"] = str(config)
+
+
+# Must happen before anything constructs a QApplication (and before Qt
+# first queries fontconfig).
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import pytest
+import pytest  # noqa: E402 - after the platform env
 from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402 - after the platform env
+
+_pin_grayscale_font_rendering()
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 if str(SRC) not in sys.path:
